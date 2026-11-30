@@ -39,6 +39,9 @@
   .item.active { background: var(--sel); }
   .item .name { flex: 1; min-width: 0; padding: 10px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item button { min-height: 32px; padding: 0 8px; }
+  #recent details > div { padding-left: 14px; }
+  #recent summary { padding: 8px 12px; border-radius: 10px; cursor: pointer; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #recent summary:hover { background: var(--line); }
   #scrim { display: none; }
   @media (max-width: 799px) {
     #side { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(300px, 85vw); margin-left: 0 !important; transform: translateX(-105%); padding-top: env(safe-area-inset-top); }
@@ -159,7 +162,7 @@ const cfg = {
   apiKey: 'AIzaSyBKJ5F1vAOzsFOB9oCqXwX0HfZ-zVSKYLw',
   appId: '270555698156',
 };
-let token = LS.get('tok', null), tokenClient;
+let token = LS.get('tok2', null), tokenClient;
 let cur = null, saving = false, saveTimer, pollTimer, view = 'empty', prevView = 'empty', preview = false;
 let autoBullet = LS.get('autoBullet', true), shiftDown = false;
 const ta = $('text');
@@ -212,19 +215,23 @@ function ensureToken() {
     if (token && token.exp > Date.now() + 60000) return res(token.v);
     if (!window.google?.accounts) return rej(new Error('Chưa tải được dịch vụ Google'));
     tokenClient ??= google.accounts.oauth2.initTokenClient({
-      client_id: cfg.clientId, scope: 'https://www.googleapis.com/auth/drive.file', callback: () => {},
+      client_id: cfg.clientId, scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.metadata.readonly', callback: () => {},
     });
     tokenClient.callback = r => {
       if (r.error) return rej(new Error(r.error));
       token = { v: r.access_token, exp: Date.now() + r.expires_in * 1000 };
-      LS.set('tok', token); $('signin').hidden = true; res(token.v);
+      LS.set('tok2', token); $('signin').hidden = true; res(token.v); fillPaths();
+      // Nhớ email để lần làm mới sau Google chọn sẵn tài khoản, cửa sổ tự đóng thay vì bắt chọn lại.
+      if (!LS.get('email', '')) fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + token.v } })
+        .then(x => x.json()).then(j => j.user && LS.set('email', j.user.emailAddress)).catch(() => {});
     };
     tokenClient.error_callback = e => rej(new Error(e.type));
-    tokenClient.requestAccessToken({ prompt: '' });
+    tokenClient.requestAccessToken({ prompt: '', login_hint: LS.get('email', '') || undefined });
   }).finally(() => (pending = null));
 }
 // Token Google chỉ sống 1 giờ; làm mới im lặng cần cửa sổ do người dùng chạm gọi ra, nên làm ngay ở lần chạm đầu.
-addEventListener('pointerdown', () => { if (!token || token.exp < Date.now() + 300000) ensureToken().catch(() => {}); }, true);
+// Dùng 'click': trên điện thoại pointerdown (chạm) không được tính là thao tác người dùng nên cửa sổ bị chặn.
+addEventListener('click',() => { if (!token || token.exp < Date.now() + 300000) ensureToken().catch(() => {}); }, true);
 async function api(url, opt = {}) {
   for (let i = 0; i < 2; i++) {
     const t = await ensureToken();
@@ -261,7 +268,7 @@ async function openFile(id) {
     if (draft !== null && draft !== text && confirm('Có bản nháp chưa lưu của file này. Khôi phục?')) { text = draft; dirty = true; }
     cur = { id, name: meta.name, modified: meta.modifiedTime, dirty };
     ta.value = text;
-    addRecent(id, meta.name);
+    addRecent(id, meta.name, await folderPath(id).catch(() => null));
     setPreview(false);
     show('editor');
     renderRecent();
@@ -316,21 +323,55 @@ async function poll() {
 }
 
 // ---- gần đây ----
-function addRecent(id, name) {
-  LS.set('recent', [{ id, name, t: Date.now() }, ...LS.get('recent', []).filter(r => r.id !== id)].slice(0, 30));
+// Đường dẫn thư mục từ gốc xuống (bỏ thư mục gốc "Drive của tôi"); tên thư mục nhớ theo máy để đỡ gọi lại.
+async function folderPath(id) {
+  const fold = LS.get('fold', {}), path = [];
+  const get = async fid => fold[fid] ??= await (await api(`${F}/${fid}?fields=name,parents`)).json();
+  let p = (await (await api(`${F}/${id}?fields=parents`)).json()).parents?.[0];
+  while (p) { const f = await get(p); if (!f.parents) break; path.unshift(f.name); p = f.parents[0]; }
+  LS.set('fold', fold);
+  return path;
+}
+// Mục cũ (trước khi có cây) chưa có đường dẫn: bổ sung khi đã đăng nhập.
+async function fillPaths() {
+  for (const r of LS.get('recent', []).filter(r => !r.path)) {
+    const path = await folderPath(r.id).catch(() => null);
+    if (!path) continue;
+    LS.set('recent', LS.get('recent', []).map(q => q.id === r.id ? { ...q, path } : q));
+    renderRecent();
+  }
+}
+function addRecent(id, name, path) {
+  LS.set('recent', [{ id, name, t: Date.now(), path }, ...LS.get('recent', []).filter(r => r.id !== id)].slice(0, 30));
 }
 function renderRecent() {
   const box = $('recent'); box.textContent = '';
-  const list = LS.get('recent', []);
+  const list = LS.get('recent', []), closed = LS.get('closed', []);
   if (!list.length) box.innerHTML = '<p class="hint" style="padding:0 8px">Chưa có file nào.</p>';
+  // dựng cây: mỗi nút { dirs: {tên: nút}, files: [] }; file chưa biết thư mục nằm ở gốc
+  const root = { dirs: {}, files: [] };
   for (const r of list) {
-    const row = document.createElement('div'); row.className = 'item' + (cur && cur.id === r.id ? ' active' : '');
-    const n = document.createElement('div'); n.className = 'name'; n.textContent = r.name; n.title = new Date(r.t).toLocaleString('vi-VN');
-    const x = document.createElement('button'); x.className = 'flat'; x.textContent = '✕'; x.setAttribute('aria-label', 'Xóa khỏi danh sách');
-    x.onclick = e => { e.stopPropagation(); LS.set('recent', list.filter(q => q.id !== r.id)); renderRecent(); };
-    row.onclick = () => openFile(r.id);
-    row.append(n, x); box.append(row);
+    let n = root;
+    for (const d of r.path || []) n = n.dirs[d] ??= { dirs: {}, files: [] };
+    n.files.push(r);
   }
+  const draw = (n, el, key) => {
+    for (const d of Object.keys(n.dirs).sort((a, b) => a.localeCompare(b, 'vi'))) {
+      const k = key + '/' + d, det = document.createElement('details'), sum = document.createElement('summary'), body = document.createElement('div');
+      det.open = !closed.includes(k); sum.textContent = '📁 ' + d; sum.title = k.slice(1);
+      det.ontoggle = () => { const c = LS.get('closed', []).filter(x => x !== k); if (!det.open) c.push(k); LS.set('closed', c); };
+      draw(n.dirs[d], body, k); det.append(sum, body); el.append(det);
+    }
+    for (const r of n.files) {
+      const row = document.createElement('div'); row.className = 'item' + (cur && cur.id === r.id ? ' active' : '');
+      const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = r.name; nm.title = new Date(r.t).toLocaleString('vi-VN');
+      const x = document.createElement('button'); x.className = 'flat'; x.textContent = '✕'; x.setAttribute('aria-label', 'Xóa khỏi danh sách');
+      x.onclick = e => { e.stopPropagation(); LS.set('recent', LS.get('recent', []).filter(q => q.id !== r.id)); renderRecent(); };
+      row.onclick = () => openFile(r.id);
+      row.append(nm, x); el.append(row);
+    }
+  };
+  draw(root, box, '');
 }
 
 // ---- xem trước ----
