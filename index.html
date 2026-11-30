@@ -210,7 +210,7 @@ const setStatus = s => ($('status').textContent = s);
 
 // ---- đăng nhập ----
 // Máy chủ giữ đăng nhập (thư mục worker/, Cloudflare Workers). Trống = cách cũ: token 1 giờ, làm mới bằng cửa sổ Google.
-const TOKEN_SERVER = '';
+const TOKEN_SERVER = 'https://md-drive-token.adrewardrelay.workers.dev';
 const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.metadata.readonly';
 // Worker đăng nhập xong chuyển về đây kèm #rt=… (refresh token đã mã hóa) hoặc #err=…
 {
