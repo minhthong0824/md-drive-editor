@@ -1,0 +1,8 @@
+name = "md-drive-token"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+APP_URL = "https://minhthong0824.github.io/md-drive-editor/"
+CLIENT_ID = "270555698156-ah9k8joij0qfahqsrkn43o069bp0ae40.apps.googleusercontent.com"
+# CLIENT_SECRET đặt bằng: npx wrangler secret put CLIENT_SECRET  (không ghi vào file này)
