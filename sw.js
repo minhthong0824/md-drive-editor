@@ -1,6 +1,6 @@
 // Ưu tiên mạng để luôn nhận bản mới; mất mạng thì mở khung ứng dụng từ bộ nhớ đệm. Gọi Google / Drive không đi qua đây.
-const CACHE = 'ghi-chu-drive-v1';
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'ghi-chu-drive-v2';
+const SHELL = ['./', 'index.html', 'so-tay.html', 'drive.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));

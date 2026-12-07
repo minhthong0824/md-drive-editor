@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Game Offline: sổ dự án</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0e1417">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;800&display=swap">
+<style>
+/* VOICE: sổ làm việc của dự án, đọc trên điện thoại, yên tĩnh
+   IDEA: bảng trong chính game: nền gần đen, viền hổ phách, chữ Nunito
+   PICTURE: danh sách tài liệu là nhân vật chính, nghe nhạc nằm trên cùng
+   COLOUR: #0e1417 nền, #171d21 thẻ, #ffb02e hổ phách; TYPE: Nunito 17/1.65
+   LAYOUT: một cột trên điện thoại, mục lục bên trái từ 1000px */
+:root{color-scheme:dark;--bg:#0e1417;--card:#171d21;--line:#2b343a;--tx:#e8ebed;--dim:#9faab1;--ac:#ffb02e;--link:#6fc7ff}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:70px}
+body{margin:0;background:var(--bg);color:var(--tx);font:17px/1.65 Nunito,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+a{color:var(--link)}
+button,input{font:inherit;color:inherit}
+[hidden]{display:none!important}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs a{flex:1;padding:8px;text-align:center;color:var(--dim);text-decoration:none;border-bottom:2px solid transparent}
+.tabs a.on{color:var(--tx);font-weight:600;border-color:var(--ac)}
+.btn{background:var(--card);border:1px solid var(--ac);border-radius:10px;padding:9px 16px;cursor:pointer;margin:6px 8px 0 0}
+.btn.go{background:var(--ac);color:#0e1417;font-weight:800}
+header .btn{margin:0 0 0 auto;flex:none;padding:6px 12px}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:2px solid var(--ac);display:flex;align-items:center;gap:12px;padding:8px 16px;min-height:56px}
+header a{color:var(--ac);font-weight:800;font-size:18px;text-decoration:none;white-space:nowrap;padding:8px 0;flex:none}
+header span{color:var(--dim);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#wrap{max-width:1240px;margin:auto;display:grid;grid-template-columns:1fr}
+nav{display:none}
+main{padding:20px 16px 80px;max-width:800px;width:100%}
+@media(min-width:1000px){
+ #wrap{grid-template-columns:320px 1fr;gap:24px}
+ nav{display:block;position:sticky;top:58px;height:calc(100vh - 58px);overflow:auto;padding:16px 0 40px 16px;font-size:15px}
+ body.home nav{display:none} body.home #wrap{grid-template-columns:1fr} body.home main{margin:auto}
+}
+h1{font-size:27px;line-height:1.2;margin:8px 0 14px;text-wrap:balance}
+h2{font-size:23px;line-height:1.25;margin:34px 0 10px;color:var(--ac)}
+h3{font-size:19px;margin:24px 0 8px}h4,h5{font-size:17px;margin:18px 0 6px}
+p,ul,ol{margin:0 0 12px}ul,ol{padding-left:22px}li{margin:3px 0}
+code{background:#222a2f;border-radius:4px;padding:1px 5px;font-size:.88em;overflow-wrap:anywhere}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:14px}pre code{background:none;padding:0;overflow-wrap:normal}
+blockquote{margin:0 0 12px;padding:8px 14px;border-left:3px solid var(--ac);background:var(--card)}
+hr{border:0;border-top:1px solid var(--line);margin:24px 0}
+.tbl{overflow-x:auto;margin:0 0 14px}table{border-collapse:collapse;font-size:15px;line-height:1.45}th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top;min-width:90px}th{background:var(--card)}
+#q{width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:4px 0 6px}
+#q:focus,summary:focus-visible,a:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.list{list-style:none;padding:0;margin:0}
+.list a{display:block;padding:11px 14px;margin:6px 0;background:var(--card);border-radius:10px;color:var(--tx);text-decoration:none;line-height:1.35}
+.list small{display:block;color:var(--dim);font-size:13px;margin-top:2px;overflow-wrap:anywhere}
+nav .list a{background:none;padding:5px 10px;margin:0;color:var(--dim);border-radius:6px}nav .list a.on{color:var(--ac);background:var(--card)}nav .list small{display:none}
+nav b{display:block;margin:14px 10px 2px;color:var(--tx)}
+details{margin:0 0 14px;background:var(--card);border-radius:10px;padding:0 14px}summary{cursor:pointer;padding:12px 0;font-weight:600}
+.toc{max-height:50vh;overflow:auto;padding:0 0 12px;margin:0;list-style:none}.toc button{background:none;border:0;padding:6px 0;text-align:left;color:var(--link);cursor:pointer;width:100%}.toc .l3 button{padding-left:18px}
+.song{border-top:1px solid var(--line);padding:14px 0}.song h3{margin:0}.song p{color:var(--dim);margin:0 0 6px}.song label{display:block;font-size:15px;margin-top:6px}audio{width:100%;height:42px}
+iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;background:#fff}
+.meta{color:var(--dim);font-size:14px}
+</style>
+</head>
+<body>
+<div class="tabs"><a href="./">✎ Ghi chú</a><a class="on" aria-current="page" href="so-tay.html">📖 Sổ dự án</a></div>
+<header><a href="#home">Game Offline</a><span id="where"></span><button class="btn" id="fresh" hidden>Tải bản mới</button><button class="btn go" id="signin" hidden>Đăng nhập</button></header>
+<div id="wrap"><nav id="nav" aria-label="Mục lục"></nav><main id="main"><p class="meta">Đang mở sổ…</p></main></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="https://apis.google.com/js/api.js" async defer></script>
+<script src="drive.js"></script>
+<script>
+// Nội dung riêng tư nằm ở một tệp gói trên Drive (trang này công khai, chỉ chứa mã): 12 chữ số = độ dài JSON, rồi JSON, rồi các tệp nhạc / trang nối đuôi.
+// Một tệp để chỉ xin quyền một lần; nhạc lấy từng đoạn theo D.files[tên] = [vị trí, độ dài, kiểu].
+const PACK = 'game-offline-tai-lieu.json';
+let D, docs, byId, packId, packMod, base;
+const main = $('main'), setStatus = (s) => ($('where').textContent = s);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd');
+const li = (d) => `<li><a href="#${d.id}" data-id="${d.id}">${esc(d.t)}<small>${esc(d.p || '')}${d.k ? ' · ' + d.k + ' KB' : ''}</small></a></li>`;
+
+// `tên-tệp.md` trong bài → liên kết mở tài liệu đó (đường dẫn đủ trước, rồi tới tên tệp nếu chỉ có một tệp trùng tên)
+function findDoc(txt) {
+  const p = txt.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!/\.md$/.test(p)) return null;
+  const full = docs.find((d) => d.p === p); if (full) return full;
+  const hit = docs.filter((d) => d.p.endsWith('/' + p));
+  return hit.length === 1 ? hit[0] : null;
+}
+
+function home() {
+  document.body.className = 'home'; $('where').textContent = 'cập nhật ' + D.built;
+  const extra = [{ id: 'nhac', t: D.music.t }, ...D.pages];
+  main.innerHTML = `<h1>Sổ dự án</h1><input id="q" type="search" placeholder="Tìm tài liệu theo tên" aria-label="Tìm tài liệu">
+    <div id="lists"></div>`;
+  const draw = () => {
+    const q = plain($('q').value.trim()), ok = (d) => !q || plain(d.t + ' ' + (d.p || '')).includes(q);
+    const sec = (n, items) => items.length ? `<h2>${esc(n)}</h2><ul class="list">${items.map(li).join('')}</ul>` : '';
+    $('lists').innerHTML = [sec('Nghe và xem', extra.filter(ok)), ...D.groups.map((g) => sec(g.name, g.items.filter(ok)))].join('') || '<p>Không có tài liệu nào khớp.</p>';
+  };
+  $('q').oninput = draw; draw();
+}
+
+function nhac() {
+  document.body.className = ''; setStatus('Nghe thử nhạc nền');
+  const au = (f) => `<audio controls loop data-f="${esc(f)}"></audio>`;
+  main.innerHTML = `<h1>${esc(D.music.t)}</h1><p>${esc(D.music.intro)}</p>` + D.music.songs.map((m) => `<div class="song"><h3>${esc(m.t)}</h3><p>${esc(m.mood)}</p>${au(m.f)}
+    ${m.fight ? `<button class="btn" data-mix="${esc(m.f)}|${esc(m.fight)}">⇄ Thử chuyển sang chiến đấu</button>` : ''}</div>`).join('');
+  const a = [...main.querySelectorAll('audio')];
+  a.forEach((x) => {
+    x.onplay = () => { stopMix(); a.forEach((y) => y !== x && y.pause()); };
+    file(x.dataset.f).then((b) => { x.src = URL.createObjectURL(b); }, (e) => x.after(fail(e)));
+  });
+  main.querySelectorAll('[data-mix]').forEach((b) => b.onclick = () => { a.forEach((y) => y.pause()); mix(b); });
+}
+
+// Giống AudioHub trong game: hai bản chạy song song từ đầu, chuyển cảnh chỉ đổi âm lượng trong 1,5 giây.
+let mx;
+function stopMix() { if (!mx) return; mx.ctx.close(); mx.btn.textContent = mx.label; mx.btn.classList.remove('go'); mx = null; }
+async function mix(btn) {
+  if (mx && mx.btn === btn) {
+    if (!mx.gain) return;                                      // còn đang tải
+    mx.fight = !mx.fight;
+    mx.gain.forEach((g, i) => { const t = mx.ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime((i === 1) === mx.fight ? 1 : 0, t + 1.5); });
+    btn.textContent = mx.fight ? '⚔ Đang chiến đấu. Bấm: hết trận' : '☘ Đang khám phá. Bấm: vào trận';
+    return;
+  }
+  stopMix();
+  const me = mx = { ctx: new AudioContext(), btn, label: btn.textContent, fight: false };
+  btn.textContent = 'Đang tải…'; btn.classList.add('go');
+  try {
+    const bufs = await Promise.all(btn.dataset.mix.split('|').map(async (f) => me.ctx.decodeAudioData(await (await file(f)).arrayBuffer())));
+    if (mx !== me) return;
+    const t = me.ctx.currentTime + .1;
+    me.gain = bufs.map((buf, i) => {
+      const s = me.ctx.createBufferSource(), g = me.ctx.createGain();
+      s.buffer = buf; s.loop = true; g.gain.value = i ? 0 : 1; s.connect(g).connect(me.ctx.destination); s.start(t); return g;
+    });
+    btn.textContent = '☘ Đang khám phá. Bấm: vào trận';
+  } catch (e) { if (mx === me) { stopMix(); btn.after(fail(e)); } }
+}
+
+const fail = (e) => Object.assign(document.createElement('p'), { className: 'meta', textContent: `Không tải được (${e.message}).` });
+const got = {};
+function file(name) {
+  return got[name] ??= (async () => {
+    const [at, len, type] = D.files[name] || (() => { throw new Error('không có tệp ' + name); })();
+    if ((await meta()).modifiedTime !== packMod) { $('fresh').hidden = false; throw new Error('sổ vừa có bản mới, bấm "Tải bản mới"'); }
+    const b = await range(base + at, len);
+    return new Blob([b], { type });
+  })().catch((e) => { delete got[name]; throw e; });
+}
+
+function doc(d) {
+  document.body.className = ''; setStatus(d.p);
+  main.innerHTML = window.marked && window.DOMPurify ? DOMPurify.sanitize(marked.parse(d.text)) : `<pre>${esc(d.text)}</pre>`;
+  main.querySelectorAll('table').forEach((t) => { const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.append(t); });
+  main.querySelectorAll('code').forEach((c) => {
+    const to = !c.closest('pre') && findDoc(c.textContent); if (!to || to === d) return;
+    const a = document.createElement('a'); a.href = '#' + to.id; c.replaceWith(a); a.append(c);
+  });
+  main.querySelectorAll('a[href]').forEach((a) => { const h = a.getAttribute('href'); if (h[0] === '#' || /^https?:/.test(h)) return; const to = findDoc(h.split('#')[0]); to ? a.href = '#' + to.id : a.removeAttribute('href'); });
+  const hs = [...main.querySelectorAll('h2,h3')];
+  if (hs.length > 3) {
+    const box = document.createElement('details'); box.innerHTML = `<summary>Mục trong bài (${hs.length})</summary><ul class="toc"></ul>`;
+    hs.forEach((h) => { const l = document.createElement('li'), b = document.createElement('button'); if (h.tagName === 'H3') l.className = 'l3'; b.textContent = h.textContent; b.onclick = () => { box.open = false; h.scrollIntoView(); }; l.append(b); box.lastChild.append(l); });
+    const h1 = main.querySelector('h1'); h1 ? h1.after(box) : main.prepend(box);
+  }
+}
+
+// HTML từ Drive chạy trong khung cách ly (không đụng được mã đăng nhập của trang này)
+async function page(pg) {
+  document.body.className = ''; setStatus(pg.t); main.innerHTML = `<h1>${esc(pg.t)}</h1><p class="meta">Đang mở…</p>`;
+  try {
+    const html = await (await file(pg.f)).text();
+    if (location.hash.slice(1) !== pg.id) return;              // đã bấm sang trang khác trong lúc tải
+    const f = Object.assign(document.createElement('iframe'), { title: pg.t, srcdoc: html }); f.setAttribute('sandbox', 'allow-scripts');
+    main.lastChild.replaceWith(f);
+  } catch (e) { if (location.hash.slice(1) === pg.id) main.lastChild.replaceWith(fail(e)); }
+}
+
+function route() {
+  if (!D) return;
+  stopMix();
+
+  const id = location.hash.slice(1), pg = D.pages.find((p) => p.id === id);
+  if (byId[id]) doc(byId[id]);
+  else if (id === 'nhac') nhac();
+  else if (pg) page(pg);
+  else home();
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === id));
+  scrollTo(0, 0);
+}
+
+// ---- gói trên Drive ----
+const meta = async () => (await api(`${F}/${packId}?fields=modifiedTime,trashed`)).json();
+async function range(at, len) {
+  const r = await api(`${F}/${packId}?alt=media`, { headers: { Range: `bytes=${at}-${at + len - 1}` } }), b = await r.arrayBuffer();
+  const cut = r.status === 206 ? b : b.slice(at, at + len);
+  if (cut.byteLength !== len) throw new Error('tải thiếu dữ liệu');
+  return cut;
+}
+async function load() {
+  packId = LS.get('docsId', '');
+  try {
+    if (!packId) {
+      const q = new URLSearchParams({ q: `name='${PACK}' and 'me' in owners and trashed=false`, fields: 'files(id)' });
+      packId = (await (await api(F + '?' + q)).json()).files[0]?.id;
+      if (!packId) return say('Chưa thấy sổ trên Drive của tài khoản này.');
+      LS.set('docsId', packId);
+    }
+    const m = await meta();
+    if (m.trashed) { LS.set('docsId', ''); return say('Tệp sổ trên Drive đã bị xóa.'); }
+    const txt = (b) => new TextDecoder().decode(b), head = txt(await range(0, 12));
+    if (!/^\d{12}$/.test(head)) return say('Sổ trên Drive là bản cũ, chờ laptop tải bản mới lên.');
+    D = JSON.parse(txt(await range(12, +head))); base = 12 + +head; packMod = m.modifiedTime;
+  } catch (e) {
+    if (!/^HTTP 40[34]$/.test(e.message)) { say(`Không mở được sổ (${e.message}).`); if (!LS.get('rt', '')) needSignin(e); return; }
+    // Trang chưa được đọc tệp này: hiện nút mở hộp chọn của Google. Tìm lại mã tệp ở lần sau phòng khi tệp đã bị thay.
+    LS.set('docsId', '');
+    main.innerHTML = '<h1>Sổ dự án</h1><p>Lần đầu cần cho phép trang đọc sổ: bấm nút, chọn tệp hiện ra rồi bấm Chọn.</p><button class="btn go">🔓 Cho phép đọc sổ</button>';
+    main.lastChild.onclick = grant; return;
+  }
+  docs = D.groups.flatMap((g) => g.items); byId = Object.fromEntries(docs.map((d) => [d.id, d]));
+  $('nav').innerHTML = `<b>Nghe và xem</b><ul class="list">${[{ id: 'nhac', t: D.music.t }, ...D.pages].map(li).join('')}</ul>` + D.groups.map((g) => `<b>${esc(g.name)}</b><ul class="list">${g.items.map(li).join('')}</ul>`).join('');
+  route();
+}
+function say(t) { main.innerHTML = `<p>${esc(t)}</p><button class="btn">Thử lại</button>`; main.lastChild.onclick = () => location.reload(); }
+async function grant() {
+  try {
+    const t = await ensureToken();
+    await new Promise((r) => gapi.load('picker', r));
+    new google.picker.PickerBuilder().addView(new google.picker.DocsView().setFileIds(packId)).setOAuthToken(t).setDeveloperKey(cfg.apiKey).setAppId(cfg.appId)
+      .setCallback((d) => { if (d.action === 'picked') load(); }).build().setVisible(true);
+  } catch (e) { needSignin(e); }
+}
+// Laptop tải bản mới lên trong lúc đang đọc: chỉ báo, không tự vẽ lại (khỏi mất chỗ đang đọc, đang nghe)
+document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && D) try { if ((await meta()).modifiedTime !== packMod) $('fresh').hidden = false; } catch {}
+});
+$('fresh').onclick = () => location.reload();
+$('signin').onclick = signin;
+addEventListener('hashchange', route); load();
+</script>
+</body>
+</html>
