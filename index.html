@@ -32,16 +32,17 @@
   #side .top { padding: 12px; }
   #side .top button { width: 100%; }
   #side .label { padding: 4px 16px; font-size: 13px; color: var(--mut); }
-  #recent { flex: 1; overflow: auto; padding: 0 8px; }
+  #lists { flex: 1; min-height: 0; overflow: auto; }
+  #docs, #recent { padding: 0 8px; }
   #side .foot { padding: 8px; border-top: 1px solid var(--line); display: flex; gap: 8px; }
   .item { display: flex; align-items: center; gap: 4px; border-radius: 10px; padding: 0 4px 0 12px; cursor: pointer; }
   .item:hover { background: var(--line); }
   .item.active { background: var(--sel); }
   .item .name { flex: 1; min-width: 0; padding: 10px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item button { min-height: 32px; padding: 0 8px; }
-  #recent details > div { padding-left: 14px; }
-  #recent summary { padding: 8px 12px; border-radius: 10px; cursor: pointer; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #recent summary:hover { background: var(--line); }
+  #lists details > div { padding-left: 14px; }
+  #lists summary { padding: 8px 12px; border-radius: 10px; cursor: pointer; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #lists summary:hover { background: var(--line); }
   #scrim { display: none; }
   @media (max-width: 799px) {
     #side { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(300px, 85vw); margin-left: 0 !important; transform: translateX(-105%); padding-top: env(safe-area-inset-top); }
@@ -68,6 +69,8 @@
   .sw button { width: 36px; height: 36px; min-height: 0; padding: 0; border-radius: 50%; }
   .sw button[aria-pressed="true"] { outline: 3px solid var(--fg); outline-offset: 2px; }
   #preview img { max-width: 100%; }
+  #preview table { display: block; overflow-x: auto; border-collapse: collapse; }
+  #preview th, #preview td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; min-width: 72px; }
   #preview pre, #preview code { background: var(--card); border-radius: 6px; }
   #preview code { padding: 1px 5px; }
   #preview pre { padding: 10px; overflow: auto; }
@@ -86,8 +89,12 @@
 <div id="app">
   <aside id="side">
     <div class="top"><button class="primary" id="pick">＋ Mở file từ Drive</button></div>
-    <div class="label">Gần đây</div>
-    <div id="recent"></div>
+    <div id="lists">
+      <div class="label">Gần đây</div>
+      <div id="recent"></div>
+      <div id="docsLabel" class="label" hidden>Tài liệu game (chỉ đọc)</div>
+      <div id="docs"></div>
+    </div>
     <div class="foot"><button class="flat" id="gear">⚙ Cài đặt</button><button class="flat" id="install" hidden>⬇ Cài ứng dụng</button></div>
   </aside>
   <div id="scrim"></div>
@@ -163,6 +170,7 @@ const cfg = {
   appId: '270555698156',
 };
 let token = LS.get('tok2', null), tokenClient;
+let docs = null, docsMod = '';
 let cur = null, saving = false, saveTimer, pollTimer, view = 'empty', prevView = 'empty', preview = false;
 let autoBullet = LS.get('autoBullet', true), shiftDown = false;
 const ta = $('text');
@@ -203,7 +211,7 @@ function setSide(on) { sideOpen = on; if (!mobile.matches) LS.set('side', on); a
 function show(v) {
   prevView = view === 'settings' ? prevView : view; view = v;
   $('editor').hidden = v !== 'editor'; $('empty').hidden = v !== 'empty'; $('settings').hidden = v !== 'settings';
-  $('viewBtn').hidden = v !== 'editor'; $('toolbar').hidden = v !== 'editor' || preview;
+  $('viewBtn').hidden = v !== 'editor' || !!cur?.doc; $('toolbar').hidden = v !== 'editor' || preview;
   $('title').textContent = v === 'settings' ? 'Cài đặt' : cur ? cur.name : 'Ghi chú Drive';
 }
 const setStatus = s => ($('status').textContent = s);
@@ -265,7 +273,7 @@ function gisToken() {
 // Dùng 'click': trên điện thoại pointerdown (chạm) không được tính là thao tác người dùng nên cửa sổ bị chặn.
 addEventListener('click',() => { if (!token || token.exp < Date.now() + 300000) ensureToken().catch(() => {}); }, true);
 // Có máy chủ: làm mới im lặng ngay khi mở app, chưa đăng nhập thì hiện nút.
-if (TOKEN_SERVER) ensureToken().catch(e => { if (!LS.get('rt', '')) needSignin(e); });
+if (TOKEN_SERVER) ensureToken().then(loadDocs).catch(e => { if (!LS.get('rt', '')) needSignin(e); });
 async function api(url, opt = {}) {
   for (let i = 0; i < 2; i++) {
     const t = await ensureToken();
@@ -406,13 +414,77 @@ function renderRecent() {
     }
   };
   draw(root, box, '');
+  renderDocs();
+}
+
+// ---- tài liệu dự án (chỉ đọc): máy chứa dự án gói mọi tài liệu vào một tệp trên Drive nên chỉ cấp quyền một lần ----
+const DOCS = 'game-offline-tai-lieu.json';
+async function loadDocs() {
+  let id = LS.get('docsId', '');
+  try {
+    if (!id) {
+      const q = new URLSearchParams({ q: `name='${DOCS}' and 'me' in owners and trashed=false`, fields: 'files(id)' });
+      id = (await (await api(F + '?' + q)).json()).files[0]?.id;
+      if (!id) return;
+      LS.set('docsId', id);
+    }
+    const m = await (await api(`${F}/${id}?fields=modifiedTime,trashed`)).json();
+    if (m.trashed) return LS.set('docsId', '');
+    if (m.modifiedTime === docsMod) return;
+    docs = await (await api(`${F}/${id}?alt=media`)).json(); docsMod = m.modifiedTime;
+    renderDocs();
+    const d = cur?.doc && docs.flatMap(g => g.items).find(x => x.p === cur.doc);
+    if (d && d.text !== ta.value) { ta.value = d.text; renderPreview(); setStatus('Đã cập nhật từ Drive'); }
+  } catch (e) {
+    if (docs || !/^HTTP 40[34]$/.test(e.message)) return;
+    // Trang chưa được đọc tệp này: hiện nút mở hộp chọn của Google. Tìm lại mã tệp ở lần sau phòng khi tệp đã bị thay.
+    LS.set('docsId', '');
+    const b = document.createElement('button'); b.textContent = '🔓 Cho phép đọc tài liệu'; b.onclick = () => grantDocs(id);
+    $('docsLabel').hidden = false; $('docs').replaceChildren(b);
+  }
+}
+async function grantDocs(id) {
+  try {
+    const t = await ensureToken();
+    await new Promise(r => gapi.load('picker', r));
+    new google.picker.PickerBuilder().addView(new google.picker.DocsView().setFileIds(id)).setOAuthToken(t).setDeveloperKey(cfg.apiKey).setAppId(cfg.appId)
+      .setCallback(d => { if (d.action === 'picked') loadDocs(); }).build().setVisible(true);
+  } catch (e) { needSignin(e); }
+}
+function renderDocs() {
+  if (!docs) return;
+  const box = $('docs'), open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.g));
+  $('docsLabel').hidden = false; box.textContent = '';
+  for (const g of docs) {
+    const det = document.createElement('details'), sum = document.createElement('summary'), body = document.createElement('div');
+    det.dataset.g = g.name; det.open = open.has(g.name); sum.textContent = '📁 ' + g.name;
+    for (const d of g.items) {
+      const row = document.createElement('div'), nm = document.createElement('div');
+      row.className = 'item' + (cur?.doc === d.p ? ' active' : ''); nm.className = 'name'; nm.textContent = d.t; nm.title = d.p;
+      row.onclick = () => openDoc(d); row.append(nm); body.append(row);
+    }
+    det.append(sum, body); box.append(det);
+  }
+}
+async function openDoc(d) {
+  // Tệp đang sửa phải lưu xong mới rời, vì save() ghi theo cur.
+  clearTimeout(saveTimer);
+  while (saving) await new Promise(r => setTimeout(r, 100));
+  if (cur?.dirty) await save();
+  if (cur?.dirty) return;
+  clearTimeout(saveTimer); clearInterval(pollTimer);
+  cur = { name: d.t, doc: d.p, dirty: false };
+  ta.value = d.text;
+  setPreview(true); show('editor'); renderRecent(); setStatus('');
+  $('preview').scrollTop = 0;
+  if (mobile.matches) setSide(false);
 }
 
 // ---- xem trước ----
 function renderPreview() {
   const box = $('preview');
   if (!window.marked || !window.DOMPurify) { box.textContent = ta.value; return; }
-  box.innerHTML = DOMPurify.sanitize(marked.parse(ta.value, { breaks: true }));
+  box.innerHTML = DOMPurify.sanitize(marked.parse(ta.value, { breaks: !cur?.doc }));
   box.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
 }
 function setPreview(on) {
@@ -506,7 +578,8 @@ $('viewBtn').onclick = () => setPreview(!preview);
 $('signin').onclick = signin;
 $('gear').onclick = () => { show('settings'); if (mobile.matches) setSide(false); };
 $('cClose').onclick = () => show(prevView);
-document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(saveTimer); save(); } });
+setInterval(() => { if (!document.hidden && token) loadDocs(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && token) loadDocs(); if (document.hidden) { clearTimeout(saveTimer); save(); } });
 addEventListener('pagehide', () => save());
 let installEv;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('install').hidden = false; });
