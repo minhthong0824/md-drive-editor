@@ -37,7 +37,7 @@
   #side .top button { width: 100%; }
   #side .label { padding: 4px 16px; font-size: 13px; color: var(--mut); }
   #lists { flex: 1; min-height: 0; overflow: auto; }
-  #recent { padding: 0 8px; }
+  #recent, #pins { padding: 0 8px; }
   #side .foot { padding: 8px; border-top: 1px solid var(--line); display: flex; gap: 8px; }
   .item { display: flex; align-items: center; gap: 4px; border-radius: 10px; padding: 0 4px 0 12px; cursor: pointer; }
   .item:hover { background: var(--line); }
@@ -80,7 +80,16 @@
   #preview pre { padding: 10px; overflow: auto; }
   #preview pre code { padding: 0; }
   #preview input[type=checkbox] { width: auto; margin-right: 6px; }
-  #preview blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--mut); }
+  #preview blockquote { margin: 0 0 12px; padding: 8px 14px; border-left: 3px solid var(--acc); background: var(--card); }
+  #preview h1 { font-size: 1.6em; line-height: 1.2; margin: 8px 0 14px; }
+  #preview h2 { font-size: 1.35em; line-height: 1.25; margin: 28px 0 10px; color: var(--acc); }
+  #preview h3 { font-size: 1.15em; margin: 20px 0 8px; }
+  #preview ul, #preview ol { padding-left: 1.5em; }
+  .blk { border-radius: 8px; padding: 1px 6px; margin: 0 -6px; cursor: text; overflow-wrap: anywhere; }
+  .blk > :first-child { margin-top: .35em; } .blk > :last-child { margin-bottom: .35em; }
+  .blk.new { color: var(--mut); padding: 10px 6px; }
+  @media (hover: hover) { .blk:hover { background: var(--card); } }
+  #preview textarea { display: block; width: 100%; resize: none; overflow: hidden; border: 2px solid var(--acc); border-radius: 8px; padding: 8px; background: var(--bg); color: var(--fg); font: var(--es)/var(--el) var(--ef); }
   #empty, #settings { flex: 1; padding: 16px; overflow: auto; }
   #empty { display: flex; align-items: center; justify-content: center; color: var(--mut); text-align: center; }
   label { display: block; margin: 12px 0 4px; font-size: 14px; color: var(--mut); }
@@ -95,6 +104,8 @@
   <aside id="side">
     <div class="top"><button class="primary" id="pick">＋ Mở file từ Drive</button></div>
     <div id="lists">
+      <div class="label">📌 Ghim</div>
+      <div id="pins"></div>
       <div class="label">Gần đây</div>
       <div id="recent"></div>
     </div>
@@ -161,7 +172,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <script src="drive.js"></script>
 <script>
-window.onToken = () => fillPaths();
+window.onToken = () => { fillPaths(); loadPins(); };
 let cur = null, saving = false, saveTimer, pollTimer, view = 'empty', prevView = 'empty', preview = false;
 let autoBullet = LS.get('autoBullet', true), shiftDown = false;
 const ta = $('text');
@@ -202,7 +213,7 @@ function setSide(on) { sideOpen = on; if (!mobile.matches) LS.set('side', on); a
 function show(v) {
   prevView = view === 'settings' ? prevView : view; view = v;
   $('editor').hidden = v !== 'editor'; $('empty').hidden = v !== 'empty'; $('settings').hidden = v !== 'settings';
-  $('viewBtn').hidden = v !== 'editor'; $('toolbar').hidden = v !== 'editor' || preview;
+  $('viewBtn').hidden = v !== 'editor'; $('toolbar').hidden = v !== 'editor' || preview && !blk;
   $('title').textContent = v === 'settings' ? 'Cài đặt' : cur ? cur.name : 'Ghi chú Drive';
 }
 const setStatus = s => ($('status').textContent = s);
@@ -231,13 +242,70 @@ async function openFile(id) {
     cur = { id, name: meta.name, modified: meta.modifiedTime, dirty };
     ta.value = text;
     addRecent(id, meta.name, await folderPath(id).catch(() => null));
-    setPreview(false);
+    setPreview(true);   // mở ra là bản đã định dạng, chạm đoạn nào sửa đoạn đó
+    $('preview').scrollTop = 0;
     show('editor');
-    renderRecent();
+    renderRecent(); renderPins();
     if (mobile.matches) setSide(false);
     setStatus(dirty ? 'Chưa lưu…' : '');
     if (dirty) save();
     clearInterval(pollTimer); pollTimer = setInterval(poll, 8000);
+  } catch (e) { if (/^HTTP 40[34]$/.test(e.message)) grant(id); else needSignin(e); }
+}
+
+// ---- ghim ----
+// Thư mục ghi chú của từng dự án trên Drive (thư mục con của PIN_ROOT), chỉ file .md / .txt nằm ngay trong đó.
+// Dự án vừa sửa gần nhất lên đầu và mở sẵn. Danh sách nhớ theo máy để hiện ngay lúc mở trang.
+const PIN_ROOT = 'UnityNotepad', FOLDER = 'application/vnd.google-apps.folder';
+async function driveList(q) {
+  const p = new URLSearchParams({ q: q + ' and trashed=false', fields: 'files(id,name,modifiedTime,isAppAuthorized)', orderBy: 'name', pageSize: 200 });
+  return (await (await api(F + '?' + p)).json()).files;
+}
+async function loadPins() {
+  try {
+    const roots = await driveList(`name='${PIN_ROOT}' and mimeType='${FOLDER}' and 'me' in owners`);
+    const dirs = (await Promise.all(roots.map(d => driveList(`'${d.id}' in parents and mimeType='${FOLDER}'`)))).flat();
+    const pins = await Promise.all(dirs.map(async d => ({ id: d.id, name: d.name, files:
+      (await driveList(`'${d.id}' in parents and mimeType!='${FOLDER}'`)).filter(f => /\.(md|txt)$/i.test(f.name)) })));
+    const last = p => p.files.reduce((m, f) => f.modifiedTime > m ? f.modifiedTime : m, '');
+    LS.set('pins', pins.filter(p => p.files.length).sort((a, b) => last(b).localeCompare(last(a))));
+    renderPins();
+  } catch {}   // mất mạng / chưa đăng nhập: giữ danh sách đã nhớ
+}
+function renderPins() {
+  const box = $('pins'), seen = LS.get('pinOpen', {}); box.textContent = '';
+  const pins = LS.get('pins', []);
+  if (!pins.length) box.innerHTML = '<p class="hint" style="padding:0 8px">Đăng nhập để hiện thư mục dự án.</p>';
+  pins.forEach((p, i) => {
+    const det = document.createElement('details'), sum = document.createElement('summary'), body = document.createElement('div');
+    det.open = seen[p.id] ?? i === 0; sum.textContent = '📁 ' + p.name;
+    sum.onclick = () => LS.set('pinOpen', { ...LS.get('pinOpen', {}), [p.id]: !det.open });
+    for (const f of p.files) {
+      const row = document.createElement('div'); row.className = 'item' + (cur && cur.id === f.id ? ' active' : '');
+      const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = (f.isAppAuthorized ? '' : '🔒 ') + f.name;
+      nm.title = (f.isAppAuthorized ? '' : 'Lần đầu mở cần cho phép. ') + new Date(f.modifiedTime).toLocaleString('vi-VN');
+      row.onclick = () => f.isAppAuthorized ? openFile(f.id) : grant(f.id);
+      row.append(nm); body.append(row);
+    }
+    det.append(sum, body); box.append(det);
+  });
+}
+// Google chỉ cho trang này đọc / sửa file người dùng đã chọn một lần: mở bảng chọn gồm mọi file ghim còn khóa, chọn hết một lượt được.
+async function grant(id) {
+  try {
+    const t = await ensureToken();
+    await new Promise(r => gapi.load('picker', r));
+    const ids = LS.get('pins', []).flatMap(p => p.files).filter(f => !f.isAppAuthorized).map(f => f.id);
+    const v = new google.picker.DocsView().setFileIds([...new Set([id, ...ids])].join(','));
+    setStatus('Chọn file để cho phép sửa (giữ Ctrl / nhấn giữ để chọn nhiều)');
+    new google.picker.PickerBuilder().addView(v).enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
+      .setTitle('Cho phép sửa các file ghim').setOAuthToken(t).setDeveloperKey(cfg.apiKey).setAppId(cfg.appId)
+      .setCallback(async d => {
+        if (d.action === 'cancel') setStatus('');
+        if (d.action !== 'picked') return;
+        await loadPins();
+        openFile((d.docs.find(x => x.id === id) || d.docs[0]).id);
+      }).build().setVisible(true);
   } catch (e) { needSignin(e); }
 }
 
@@ -273,12 +341,12 @@ async function save() {
 
 // Bản trên Drive đổi (sửa từ Unity qua Drive for desktop) mà mình chưa gõ gì thì nạp lại.
 async function poll() {
-  if (!cur || cur.dirty || saving || document.hidden) return;
+  if (!cur || cur.dirty || saving || blk || document.hidden) return;
   try {
     const m = await (await api(`${F}/${cur.id}?fields=modifiedTime`)).json();
-    if (m.modifiedTime === cur.modified || cur.dirty) return;
+    if (m.modifiedTime === cur.modified || cur.dirty || blk) return;
     const text = await (await api(`${F}/${cur.id}?alt=media`)).text();
-    if (cur.dirty) return;
+    if (cur.dirty || blk) return;
     cur.modified = m.modifiedTime; ta.value = text; setStatus('Đã cập nhật từ Drive');
     if (preview) renderPreview();
   } catch {}
@@ -336,27 +404,87 @@ function renderRecent() {
   draw(root, box, '');
 }
 
-// ---- xem trước ----
-function renderPreview() {
-  const box = $('preview');
-  if (!window.marked || !window.DOMPurify) { box.textContent = ta.value; return; }
-  box.innerHTML = DOMPurify.sanitize(marked.parse(ta.value, { breaks: true }));
-  box.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+// ---- sửa có định dạng: mỗi đoạn hiện đã định dạng, chạm vào thì thành ô chữ Markdown của riêng đoạn đó ----
+// Nguồn luôn là ta.value; chỉ thay đúng khúc chữ của đoạn đang sửa nên phần còn lại giữ nguyên từng ký tự.
+let ed = ta, blk = null, blkTimer;   // ed: ô chữ mà thanh công cụ đang tác động; blk: { start, len } của đoạn đang sửa
+// Cắt thành đoạn: ngăn bởi dòng trống; tiêu đề đứng riêng; khối mã và phần thụt vào sau mục danh sách đi liền. Nối các đoạn lại = bản gốc.
+function splitBlocks(src) {
+  const out = []; let b = '', fence = null, gap = false;
+  const flush = () => { if (b) out.push(b); b = ''; };
+  for (const line of src.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    const t = line.trim(), f = line.match(/^\s*(```+|~~~+)/);
+    if (fence) { b += line; if (f && t.startsWith(fence) && t === f[1]) fence = null; gap = false; continue; }
+    if (!t) { b += line; gap = true; continue; }
+    const head = /^#{1,6}\s/.test(line), inList = /^\s*([-*+]|\d+[.)])\s/.test(b) && /^\s+\S/.test(line);
+    if (gap && !inList || head || /^#{1,6}\s/.test(b)) flush();
+    if (f) fence = f[1];
+    b += line; gap = false;
+  }
+  flush();
+  return out;
 }
+function renderPreview() {
+  const box = $('preview'), top = box.scrollTop; box.textContent = '';
+  let at = 0;
+  for (const raw of splitBlocks(ta.value)) {
+    const d = document.createElement('div'); d.className = 'blk'; d.dataset.at = at; d.dataset.len = raw.length;
+    if (!window.marked || !window.DOMPurify) { d.style.whiteSpace = 'pre-wrap'; d.textContent = raw; }
+    else d.innerHTML = DOMPurify.sanitize(marked.parse(raw, { breaks: true }));
+    d.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+    box.append(d); at += raw.length;
+  }
+  const n = document.createElement('div'); n.className = 'blk new'; n.textContent = '＋ Viết tiếp'; n.dataset.at = at; n.dataset.len = 0; box.append(n);
+  box.scrollTop = top;
+}
+// Vị trí trong bản gốc của đoạn vừa chạm; đoạn nằm sau đoạn đang sửa thì dời theo số chữ vừa thêm / bớt.
+function blockAt(d) { const a = +d.dataset.at; return blk && a > blk.start ? a + blk.len - blk.len0 : a; }
+function editBlock(at) {
+  closeBlock();
+  const divs = [...$('preview').querySelectorAll('.blk')];
+  const d = divs.find(x => at >= +x.dataset.at && at < +x.dataset.at + +x.dataset.len) || divs[divs.length - 1];
+  let start = +d.dataset.at; const raw = ta.value.slice(start, start + +d.dataset.len), body = raw.replace(/\n+$/, '');
+  let lead = '';
+  if (!+d.dataset.len && ta.value) lead = '\n\n'.slice(Math.min(2, ta.value.match(/\n*$/)[0].length));   // viết tiếp cuối tệp: cách đoạn trước một dòng trống
+  const t = document.createElement('textarea'); t.value = body; t.spellcheck = false; t.rows = 1;
+  blk = { start, len: body.length, len0: body.length, lead };
+  const fit = () => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 4 + 'px'; };
+  t.addEventListener('input', () => {
+    const add = blk.lead && t.value ? blk.lead : '';
+    if (add) { ta.value += add; blk.start += add.length; blk.lead = ''; }
+    ta.value = ta.value.slice(0, blk.start) + t.value + ta.value.slice(blk.start + blk.len); blk.len = t.value.length;
+    fit(); onInput();
+  });
+  t.addEventListener('blur', () => { clearTimeout(blkTimer); blkTimer = setTimeout(closeBlock, 250); });   // chờ cú chạm kế: chạm đoạn khác thì editBlock tự đóng
+  t.addEventListener('focus', () => clearTimeout(blkTimer));
+  wireKeys(t);
+  d.replaceWith(t); ed = t; $('toolbar').hidden = false; fit();
+  t.focus({ preventScroll: true }); t.setSelectionRange(body.length, body.length); t.scrollIntoView({ block: 'nearest' });
+}
+function closeBlock() {
+  clearTimeout(blkTimer);
+  if (!blk) return;
+  blk = null; ed = ta; $('toolbar').hidden = view !== 'editor' || preview;
+  renderPreview();
+}
+$('preview').addEventListener('click', e => {
+  const d = e.target.closest('.blk');
+  if (d && !e.target.closest('a') && !String(getSelection())) editBlock(blockAt(d));
+});
 function setPreview(on) {
+  if (blk) closeBlock();
   preview = on; ta.hidden = on; $('preview').hidden = !on; $('toolbar').hidden = view !== 'editor' || on;
-  $('viewBtn').textContent = on ? '✎ Sửa' : '👁 Xem';
+  $('viewBtn').textContent = on ? '‹/› Mã' : '👁 Định dạng';
   if (on) renderPreview();
 }
 
 // ---- công cụ Markdown (dùng execCommand để giữ lịch sử hoàn tác của trình duyệt) ----
 function put(s, e, text, selStart, selEnd) {
-  ta.focus(); ta.setSelectionRange(s, e);
+  ed.focus(); ed.setSelectionRange(s, e);
   document.execCommand(text ? 'insertText' : 'delete', false, text);
-  ta.setSelectionRange(selStart ?? s + text.length, selEnd ?? s + text.length);
+  ed.setSelectionRange(selStart ?? s + text.length, selEnd ?? s + text.length);
 }
 function wrap(b, a, ph = '') {
-  const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd, sel = v.slice(s, e);
+  const v = ed.value, s = ed.selectionStart, e = ed.selectionEnd, sel = v.slice(s, e);
   if (sel && v.slice(s - b.length, s) === b && v.slice(e, e + a.length) === a)
     return put(s - b.length, e + a.length, sel, s - b.length, s - b.length + sel.length);
   if (sel.length >= b.length + a.length && sel.startsWith(b) && sel.endsWith(a)) {
@@ -367,7 +495,7 @@ function wrap(b, a, ph = '') {
   put(s, e, b + t + a, s + b.length, s + b.length + t.length);
 }
 function lines(fn) {
-  const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+  const v = ed.value, s = ed.selectionStart, e = ed.selectionEnd;
   const ls = v.lastIndexOf('\n', s - 1) + 1; let le = v.indexOf('\n', e); if (le < 0) le = v.length;
   const out = fn(v.slice(ls, le).split('\n')).join('\n');
   put(ls, le, out, ls, ls + out.length);
@@ -388,17 +516,17 @@ function listFmt(kind) {
   });
 }
 const ACT = {
-  undo() { ta.focus(); document.execCommand('undo'); },
-  redo() { ta.focus(); document.execCommand('redo'); },
+  undo() { ed.focus(); document.execCommand('undo'); },
+  redo() { ed.focus(); document.execCommand('redo'); },
   h() { lines(ls => ls.map(l => { const m = l.match(/^(#{1,6}) /), lv = m ? m[1].length : 0, body = l.replace(/^#{1,6} /, ''); return lv >= 3 ? body : '#'.repeat(lv + 1) + ' ' + body; })); },
   b() { wrap('**', '**', 'đậm'); }, i() { wrap('_', '_', 'nghiêng'); }, s() { wrap('~~', '~~', 'gạch'); },
   ul() { listFmt('ul'); }, ol() { listFmt('ol'); }, task() { listFmt('task'); }, quote() { listFmt('quote'); },
   code() { wrap('`', '`', 'mã'); }, fence() { wrap('```\n', '\n```', 'mã'); },
   link() {
-    const s = ta.selectionStart, e = ta.selectionEnd, t = ta.value.slice(s, e) || 'văn bản';
+    const s = ed.selectionStart, e = ed.selectionEnd, t = ed.value.slice(s, e) || 'văn bản';
     put(s, e, `[${t}](url)`, s + t.length + 3, s + t.length + 6);
   },
-  hr() { put(ta.selectionStart, ta.selectionEnd, '\n\n---\n\n'); },
+  hr() { put(ed.selectionStart, ed.selectionEnd, '\n\n---\n\n'); },
   'bullet-toggle'() {
     autoBullet = !autoBullet; LS.set('autoBullet', autoBullet);
     $('autoBtn').setAttribute('aria-pressed', autoBullet); setStatus(autoBullet ? 'Tự gạch đầu dòng: bật' : 'Tự gạch đầu dòng: tắt');
@@ -406,22 +534,25 @@ const ACT = {
 };
 
 // Enter: tiếp tục dấu danh sách của dòng trên; dòng chỉ có dấu thì bỏ dấu (thoát danh sách). Shift+Enter: xuống dòng thường.
-ta.addEventListener('beforeinput', e => {
+function wireKeys(el) {
+el.addEventListener('beforeinput', e => {
   if (!autoBullet || shiftDown || (e.inputType !== 'insertLineBreak' && e.inputType !== 'insertParagraph')) return;
-  const v = ta.value, s = ta.selectionStart, ls = v.lastIndexOf('\n', s - 1) + 1, line = v.slice(ls, s);
+  const v = ed.value, s = ed.selectionStart, ls = v.lastIndexOf('\n', s - 1) + 1, line = v.slice(ls, s);
   const m = line.match(/^(\s*)([-*+] \[[ xX]\] |[-*+] |(\d+)\. )/);
   if (!m) return;
   e.preventDefault();
-  if (line.length === m[0].length) return put(ls, ta.selectionEnd, '', ls, ls);
+  if (line.length === m[0].length) return put(ls, ed.selectionEnd, '', ls, ls);
   const next = m[3] ? (+m[3] + 1) + '. ' : m[2].replace(/\[[xX]\]/, '[ ]');
-  put(s, ta.selectionEnd, '\n' + m[1] + next);
+  put(s, ed.selectionEnd, '\n' + m[1] + next);
 });
-ta.addEventListener('keydown', e => {
+el.addEventListener('keydown', e => {
   shiftDown = e.shiftKey;
   const k = (e.ctrlKey || e.metaKey) && !e.altKey && { b: 'b', i: 'i', k: 'link' }[e.key.toLowerCase()];
   if (k) { e.preventDefault(); ACT[k](); }
 });
-ta.addEventListener('keyup', e => { shiftDown = e.shiftKey; });
+el.addEventListener('keyup', e => { shiftDown = e.shiftKey; });
+}
+wireKeys(ta);
 $('toolbar').addEventListener('pointerdown', e => e.preventDefault()); // giữ con trỏ và bàn phím trong ô chữ
 $('toolbar').addEventListener('click', e => { const b = e.target.closest('button[data-act]'); if (b) ACT[b.dataset.act](); });
 
@@ -434,7 +565,7 @@ $('viewBtn').onclick = () => setPreview(!preview);
 $('signin').onclick = () => { if (cur?.dirty) save(); signin(); };
 $('gear').onclick = () => { show('settings'); if (mobile.matches) setSide(false); };
 $('cClose').onclick = () => show(prevView);
-document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(saveTimer); save(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(saveTimer); save(); } else loadPins(); });
 addEventListener('pagehide', () => save());
 let installEv;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('install').hidden = false; });
@@ -442,10 +573,10 @@ addEventListener('appinstalled', () => { installEv = null; $('install').hidden =
 $('install').onclick = async () => { if (!installEv) return; installEv.prompt(); await installEv.userChoice; installEv = null; $('install').hidden = true; };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 $('autoBtn').setAttribute('aria-pressed', autoBullet);
-applySide(); renderRecent();
+applySide(); renderRecent(); renderPins();
 show('empty');
 // Làm mới im lặng ngay khi mở app, chưa đăng nhập thì hiện nút.
-if (TOKEN_SERVER) ensureToken().catch(e => { if (!LS.get('rt', '')) needSignin(e); });
+if (TOKEN_SERVER) ensureToken().then(loadPins).catch(e => { if (!LS.get('rt', '')) needSignin(e); });
 </script>
 </body>
 </html>
