@@ -26,7 +26,7 @@
   button[aria-pressed="true"] { background: var(--sel); border-color: var(--acc); }
 
   .tabs { flex: none; display: flex; border-bottom: 1px solid var(--line); }
-  .tabs a { flex: 1; padding: 8px; text-align: center; color: var(--mut); text-decoration: none; border-bottom: 2px solid transparent; }
+  .tabs a { flex: 1; padding: 8px 2px; font-size: 15px; white-space: nowrap; text-align: center; color: var(--mut); text-decoration: none; border-bottom: 2px solid transparent; }
   .tabs a.on { color: var(--fg); font-weight: 600; border-color: var(--acc); }
 
   #app { flex: 1; min-height: 0; display: flex; }
@@ -99,7 +99,7 @@
 </style>
 </head>
 <body>
-<div class="tabs"><a class="on" aria-current="page" href="./">✎ Ghi chú</a><a href="so-tay.html">📖 Sổ dự án</a></div>
+<div class="tabs"><a class="on" aria-current="page" href="./">✎ Ghi chú</a><a href="so-tay.html">📖 Sổ</a><a href="bao-cao.html">📋 Báo cáo</a><a href="anim/">🎬 Hoạt ảnh</a></div>
 <div id="app">
   <aside id="side">
     <div class="top"><button class="primary" id="pick">＋ Mở file từ Drive</button></div>

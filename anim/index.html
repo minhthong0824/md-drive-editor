@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1420">
+<title>Anim Studio 3D — Chỉnh hoạt ảnh &amp; Chơi thử</title>
+<link rel="stylesheet" href="styles.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body class="mode-edit">
+<header id="topbar">
+  <a href="../" aria-label="Về ghi chú" title="Về ghi chú" style="color:inherit;text-decoration:none;font-size:24px;line-height:40px;padding:0 8px;flex:none">‹</a>
+  <div class="brand">🎬 <span>Anim Studio</span></div>
+  <nav class="modes">
+    <button id="modeEdit" class="on">✎ <span>Chỉnh sửa</span></button>
+    <button id="modePlay">🎮 <span>Chơi thử</span></button>
+  </nav>
+  <div class="top-acts">
+    <button id="btnTopSaveClip" class="primary" title="Lưu riêng clip đang chọn (không ghi đè clip khác)">💾 Lưu clip</button>
+    <button id="btnTopOpen" title="Mở tệp đã lưu trên máy hoặc từ ổ đĩa">📂 Mở</button>
+    <button id="btnTopVideo" title="Mở / thêm video mẫu phía sau (Video Ghost)">🎬 Video</button>
+    <button id="btnTopSaveAll" title="Lưu tất cả clip vào tệp chính">💾 Lưu hết</button>
+  </div>
+  <button id="signin" class="primary" hidden>Đăng nhập</button><button id="fresh" hidden>Tải bản mới</button>
+  <button id="btnPanel" class="tb">☰ <span>Công cụ</span></button>
+</header>
+
+<div id="openPop" class="pop" hidden>
+  <div class="pop-h"><b>📂 Mở &amp; Lưu tệp</b><button class="pop-x" data-close-pop>✕</button></div>
+  <label class="row">👤 Nhân vật <select id="modelSel"></select></label>
+  <div class="pop-sub">Tệp đã lưu trong dự án (<code>ArtSource/anime-hero/clips/</code>):</div>
+  <div id="serverClipsList" class="clip-list"><span class="hint">Đang tải danh sách...</span></div>
+  <div class="btnrow">
+    <button id="btnPopSaveAll" class="primary">💾 Lưu tất cả</button>
+    <button id="btnPopOpenJson">📂 Mở JSON từ máy</button>
+    <button id="btnPopDownload">⬇ Tải JSON</button>
+    <button id="btnPopOpenGlb">📂 Mở GLB</button>
+  </div>
+</div>
+
+<div id="videoPop" class="pop" hidden>
+  <div class="pop-h"><b>🎬 Video mẫu (Ghost Overlay)</b><button class="pop-x" data-close-pop>✕</button></div>
+  <div class="btnrow">
+    <button id="btnAddVideo" class="primary">📁 Thêm video từ máy</button>
+  </div>
+  <label class="chk"><input type="checkbox" id="vgOn"> Bật video mẫu phía sau</label>
+  <label class="row">Video <select id="vgSel"></select></label>
+  <div id="vgSliders"></div>
+  <label class="chk"><input type="checkbox" id="vgFlipX"> ↔ Lật ngang video</label>
+  <label class="chk"><input type="checkbox" id="vgStretch"> Co giãn đều đoạn video khớp toàn clip</label>
+  <div class="grid4">
+    <label>FPS video <input type="number" id="vgFps" value="24" min="1" step="1"></label>
+    <label>Khung đầu <input type="number" id="vgStart" value="0" min="0" step="1"></label>
+    <label>Khung cuối <input type="number" id="vgEnd" value="0" min="0" step="1"></label>
+    <label>Lệch khung <input type="number" id="vgOffset" value="0" step="1"></label>
+  </div>
+  <div id="vgRateBox"></div>
+  <p class="hint" id="vgInfo">Video: —</p>
+</div>
+
+<main id="app">
+  <section id="stage">
+    <div id="viewport">
+      <video id="ghostVideo" muted playsinline preload="auto" loop></video>
+      <canvas id="gl"></canvas>
+
+      <div id="vpToolbar" class="floatbar">
+        <button data-view="front">Trước</button>
+        <button data-view="side">Cạnh</button>
+        <button data-view="three">Chéo</button>
+        <button id="gizmoMode" title="Đổi Dịch / Xoay (G / R)">↔ Dịch</button>
+        <button id="btnWholeBody" title="Dời toàn bộ nhân vật mà không thay đổi bất kỳ chi nào">🚶 Dời cả người</button>
+        <button id="btnGroundBody" title="Dời cả người lên/xuống để chân hoặc tay thấp nhất vừa chạm sàn">⤓ Chạm sàn</button>
+        <button id="btnTouchMode" title="Chạm vào ống xương: kéo đầu chi (IK) hay xoay khớp (FK)">Chạm xương: Dời IK</button>
+        <button id="btnXray" title="Giữ Alt trên PC: xuyên lớp chọn khớp">X-Ray chọn khớp</button>
+        <button id="btnHideBones" title="Ẩn / hiện mọi xương, khớp và tay cầm IK (vẫn chạm vào người để chọn được)">🦴 Ẩn xương</button>
+        <span class="seg" id="viewMode">
+          <button data-m="parts16" class="on">16 màu</button><button data-m="clay">Clay xám</button><button data-m="black">Đen hoàn toàn</button><button data-m="silhouette">Silhouette + VFX</button>
+        </span>
+        <button id="selLabel" class="sel" disabled>Chưa chọn</button>
+      </div>
+
+      <div id="playBar" class="floatbar">
+        <span class="seg" id="wpBtns">
+          <button data-w="kiem" class="on">1 Kiếm</button><button data-w="dao">2 Đao</button><button data-w="thuong">3 Thương</button>
+        </span>
+        <span class="seg" id="spdBtns">
+          <button data-s="0.1">0.1×</button><button data-s="0.25">0.25×</button><button data-s="0.5">0.5×</button><button data-s="1" class="on">1×</button>
+        </span>
+        <button id="ptPause">⏸ Tạm dừng</button>
+        <button id="ptPrev">◀</button><button id="ptNext">▶</button>
+        <label class="chk"><input type="checkbox" id="pt60"> 60Hz + Hitstop + Vệt chém</label>
+        <label class="chk"><input type="checkbox" id="ptCam" checked> Góc 2D ngang</label>
+        <label class="chk"><input type="checkbox" id="ptTouch"> Nút cảm ứng</label>
+      </div>
+
+      <div id="hud">
+        <div class="badge" id="hudPhase">—</div>
+        <div class="badge" id="hudCombo">Combo ×0</div>
+        <div class="hudinfo" id="hudInfo"></div>
+        <div class="hudkeys">A/D đi · W/Space nhảy · J đánh · U kỹ năng · K đỡ · L né · 1/2/3 vũ khí</div>
+      </div>
+
+      <div id="touchPad">
+        <div class="dpad">
+          <button data-act="left">◀</button><button data-act="right">▶</button>
+        </div>
+        <div class="acts">
+          <button data-act="attack" class="big">ĐÁNH</button>
+          <button data-act="skill">KN</button>
+          <button data-act="guard">ĐỠ</button>
+          <button data-act="dodge">NÉ</button>
+          <button data-act="jump">NHẢY</button>
+        </div>
+      </div>
+      <div id="vpBadges">
+        <span class="badge" id="altBadge" hidden>Alt: Xuyên lớp chọn khớp</span>
+        <span class="badge" id="lockBadge" hidden></span>
+        <span class="badge bad" id="floorWarnBadge" hidden></span>
+      </div>
+      <div id="vpBar2" class="floatbar">
+        <span class="seg" id="axisBtns" title="Khóa trục gizmo: X / C / Z">
+          <button data-ax="xyz" class="on">XYZ</button><button data-ax="x">X</button><button data-ax="y">Y (C)</button><button data-ax="z">Z</button>
+        </span>
+        <span class="lbl">Hướng đứng:</span>
+        <span class="seg" id="yawBtns">
+          <button data-yaw="0" title="0°">Phải →</button><button data-yaw="180" title="180°">Trái ←</button><button data-yaw="-90" title="-90°">Trước ↓</button><button data-yaw="90" title="+90°">Sau ↑</button><button data-yaw="d-45">↺ -45°</button><button data-yaw="d45">↻ +45°</button>
+        </span>
+      </div>
+      <div id="toast"></div>
+    </div>
+
+    <div id="timeline">
+      <div class="tl-row">
+        <select id="clipSel" title="Chọn clip"></select>
+        <button id="btnRevertClip" title="Đưa riêng động tác này về bản gốc ban đầu (vẫn Undo được)">↩ Về gốc</button>
+        <button id="btnTlUndo" title="Hoàn tác (Ctrl+Z — nhớ 200 bước)">↶</button>
+        <button id="btnNewClip" title="Clip mới">＋ Clip</button>
+        <button id="btnDupClip" title="Nhân bản clip">⧉ Nhân bản</button>
+        <button id="btnPlay" class="primary">▶</button>
+        <button id="btnLoop" title="Lặp">🔁</button>
+        <select id="playSpeed" title="Tốc độ phát">
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
+        </select>
+        <span id="frameLbl" class="lbl">Khung 0/0</span>
+        <details id="tlMore">
+          <summary>⋯ Thêm</summary>
+          <div class="more">
+            <div class="grp">
+              <label>Tổng khung <input type="number" id="inTotal" min="1" max="600" step="1"></label>
+              <button id="btnSetTotal">Sửa tổng khung</button>
+            </div>
+            <div class="grp lm">
+              <label>Lấy đà hết <input type="number" id="lmStartup" min="0" step="1"></label>
+              <label>Active từ <input type="number" id="lmAS" min="0" step="1"></label>
+              <label>Active đến <input type="number" id="lmAE" min="0" step="1"></label>
+              <label>Thu đòn hết <input type="number" id="lmRec" min="0" step="1"></label>
+            </div>
+            <div class="grp">
+              <label>Tên tệp <input type="text" id="saveName" value="sword_3hits_final.json"></label>
+              <button id="btnSave" class="primary">💾 Lưu lên máy</button>
+              <button id="btnDownload">⬇ Tải JSON</button>
+              <button id="btnOpenJson">📂 Mở JSON</button>
+              <button id="btnOpenGlb">📂 Mở GLB</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="tl-row">
+        <button id="btnAddKf" class="primary">＋ KF</button>
+        <button id="btnDelKf">✕ KF</button>
+        <button data-act="copy" title="Copy pose khung này (Ctrl+C)">📋 Copy</button>
+        <button data-act="paste" title="Paste pose + lưu keyframe (Ctrl+V)">📌 Paste</button>
+        <button data-act="markA" title="Lấy khung hiện tại làm mốc A">Mốc A</button>
+        <button data-act="markB" title="Mốc B (hoặc Shift+Click khung)">Mốc B</button>
+        <button data-act="tween" class="primary" title="Tween giữa A ↔ B">✨ Tween</button>
+        <div id="tlTrack">
+          <div id="tlPhases"></div>
+          <input type="range" id="tlRange" min="0" max="0" step="1" value="0">
+          <div id="tlKeys"></div>
+        </div>
+      </div>
+      <div class="tl-row" id="stripRow">
+        <div id="frameStrip" aria-label="Dãy khung"></div>
+        <span class="seg"><button id="fzMinus" title="Thu nhỏ ô khung">−</button><button id="fzPlus" title="Phóng to ô khung">+</button></span>
+      </div>
+      <div class="tl-row tl-info">
+        <span id="phaseLbl" class="lbl"></span>
+        <span id="phaseSum" class="lbl"></span>
+        <span id="specBadge" class="badge warn" hidden></span>
+        <button id="tlRetime" hidden>Khớp chuẩn 60Hz</button>
+      </div>
+    </div>
+  </section>
+
+  <aside id="panel">
+    <div class="tabs" id="ptabs">
+      <button data-tab="joint" class="on">Khớp</button>
+      <button data-tab="hand">Bàn tay</button>
+      <button data-tab="ik">IK</button>
+      <button data-tab="weapon">Vũ khí</button>
+      <button data-tab="tween">Tween</button>
+    </div>
+
+    <div class="tabpane on" id="tab-joint">
+      <div class="btnrow toggles" id="svgJointMode"><span class="lbl">Bấm chấm khớp:</span><button data-jm="fk" class="on">⟳ Xoay FK</button><button data-jm="ik">↔ Dời IK khớp</button></div>
+      <svg id="bodySvg" viewBox="0 0 200 290" aria-label="Sơ đồ thân người"></svg>
+      <label class="row">Chọn xương <select id="boneSelect"></select></label>
+      <div class="objbox">
+        <h4 id="objTitle">Đối tượng: Chưa chọn</h4>
+        <div class="btnrow toggles" id="modeSwitch">
+          <button id="btnModeIK" data-m="ik">↔ Dời IK</button><button id="btnModeFK" data-m="fk">⟳ Xoay FK</button>
+        </div>
+        <p class="hint" id="objNote"></p>
+        <div class="subh">Dời (mét)</div><div id="posSliders"></div>
+        <div class="subh">Xoay (độ)</div><div id="rotSliders"></div>
+        <label class="chk"><input type="checkbox" id="chkLimits" checked> Giới hạn giải phẫu</label>
+        <label class="chk"><input type="checkbox" id="chkPelvisLegIK" checked> Chân tự chùng/thẳng theo hông</label>
+      </div>
+      <div class="btnrow">
+        <button id="btnWholeBody2">🚶 Dời cả người (giữ nguyên chi)</button>
+        <button id="btnGroundBody2">⤓ Đặt chạm sàn (cả người)</button>
+        <button id="btnSelBody">Chọn Hông (IK chân)</button>
+        <button id="btnResetBone">Reset khớp</button>
+        <button id="btnTPose">Reset T-Pose</button>
+        <button id="btnIdleBone">Về Idle (khớp này)</button>
+        <button id="btnIdleAll">Về Idle (cả người)</button>
+      </div>
+      <h4>Hướng đứng</h4>
+      <div class="btnrow" id="yawBtns2">
+        <button data-yaw="0">Phải →</button><button data-yaw="180">Trái ←</button><button data-yaw="-90">Trước ↓</button><button data-yaw="90">Sau ↑</button><button data-yaw="d-45">↺ -45°</button><button data-yaw="d45">↻ +45°</button>
+      </div>
+      <div class="btnrow">
+        <button data-act="copy">📋 Copy Pose</button>
+        <button data-act="paste">📌 Paste Pose</button>
+        <button id="btnMirror">Mirror L↔R</button>
+        <button id="btnUndo">↶ Undo</button>
+        <button id="btnRedo">↷ Redo</button>
+      </div>
+      <p class="hint">Chạm ống xương = kéo tay/chân (IK); chạm hình cầu khớp hoặc Alt+Click = xoay (FK). Phím: G dời · R xoay · X / C / Z khóa trục (bấm lại = XYZ) · Esc mở lại XYZ · Ctrl+Z/Y · Ctrl+C/V · Space phát · ←/→ đổi khung · K đặt keyframe.</p>
+    </div>
+
+    <div class="tabpane" id="tab-hand">
+      <h4>🖐️ Bàn tay &amp; Ngón tay</h4>
+      <div class="btnrow toggles" id="hdSide">
+        <button data-s="R" class="on">Tay Phải</button><button data-s="L">Tay Trái</button><button data-s="both">Cả 2 tay</button>
+      </div>
+      <div class="btnrow toggles" id="hdPresets">
+        <button data-p="open">🖐️ Duỗi thẳng</button><button data-p="relaxed">😌 Thả lỏng</button><button data-p="fist">✊ Nắm đấm</button>
+        <button data-p="kiem">⚔️ Nắm Kiếm</button><button data-p="dao">🗡️ Nắm Đao</button><button data-p="thuong">🔱 Nắm Thương</button>
+      </div>
+      <div id="hdSliders"></div>
+      <label class="chk"><input type="checkbox" id="chkFingers"> Hiện xương ngón</label>
+      <h4>Cụm ngón</h4>
+      <div id="hdFingerSliders"></div>
+      <h4>Chọn nhanh đốt ngón</h4>
+      <div id="fingerGrid" class="fgrid"></div>
+      <div class="objbox" id="fgRotBox">
+        <h4 id="fgSelName">Xoay đốt đang chọn: (chưa chọn đốt ngón)</h4>
+        <div id="fgRotSliders"></div>
+      </div>
+    </div>
+
+    <div class="tabpane" id="tab-ik">
+      <h4>IK tay / chân (kéo quả cầu neon)</h4>
+      <div class="btnrow toggles" id="ikToggles">
+        <button data-ik="arm.R">Tay phải</button><button data-ik="arm.L">Tay trái</button>
+        <button data-ik="leg.R">Chân phải</button><button data-ik="leg.L">Chân trái</button>
+      </div>
+      <h4>Kiểm tra &amp; Giữ chạm sàn (4 chi)</h4>
+      <div id="floorTable"></div>
+      <label class="chk"><input type="checkbox" id="chkNoFloorPen" checked> 🛡 Chặn xuyên sàn tự động</label>
+      <div class="btnrow">
+        <button id="btnPushAll">⤓ Đẩy tất cả lên sàn</button>
+        <button id="btnSnap">⤓ Ghim sàn (Snap chân)</button>
+      </div>
+      <p class="hint">📌 Giữ sàn: khi kéo hông / Body / cột sống, chi đã ghim giữ nguyên vị trí trên sàn (tự gập / duỗi).</p>
+    </div>
+
+    <div class="tabpane" id="tab-weapon">
+      <h4>Vũ khí của clip</h4>
+      <div class="btnrow toggles" id="wpKind">
+        <button data-k="kiem">Kiếm</button><button data-k="dao">Đao</button><button data-k="thuong">Thương</button><button data-k="none">Không</button>
+      </div>
+      <h4>Bám vào</h4>
+      <div class="btnrow toggles" id="wpAttach">
+        <button data-a="hand.R">Tay phải</button><button data-a="hand.L">Tay trái</button><button data-a="free">Tự do</button>
+      </div>
+      <h4>Khóa bàn tay vào vũ khí</h4>
+      <div class="btnrow toggles">
+        <button id="lockR">🔒 Khóa Tay Phải vào Vũ khí</button><button id="lockL">🔒 Khóa Tay Trái vào Vũ khí</button>
+      </div>
+      <div class="btnrow">
+        <button id="lockBoth">🔒 Khóa CẢ 2 TAY</button><button id="unlockBoth">🔓 Mở khóa 2 tay</button>
+      </div>
+      <div id="weaponSliders"></div>
+      <div class="btnrow">
+        <button id="btnSelWeapon">Chọn Gizmo vũ khí</button>
+        <button id="btnResetWeapon">Đặt lại góc chuẩn</button>
+      </div>
+    </div>
+
+    <div class="tabpane" id="tab-tween">
+      <h4>Tween giữa mốc A ↔ B</h4>
+      <div class="btnrow">
+        <button data-act="markA">Đặt mốc A</button><button data-act="markB">Đặt mốc B</button>
+      </div>
+      <div class="grid4">
+        <label>Mốc A <input type="number" id="twA" value="0" min="0"></label>
+        <label>Mốc B <input type="number" id="twB" value="10" min="0"></label>
+        <label>Số khung trung gian <input type="number" id="twN" value="4" min="0"></label>
+        <label>Easing <select id="twEase"></select></label>
+      </div>
+      <label class="row">Đường cung <select id="arcMode"></select></label>
+      <div id="arcSliders"></div>
+      <label class="chk"><input type="checkbox" id="arcR" checked> Cánh tay phải &amp; vai</label>
+      <label class="chk"><input type="checkbox" id="arcL"> Cánh tay trái &amp; vai</label>
+      <label class="chk"><input type="checkbox" id="arcW" checked> Vũ khí</label>
+      <label class="chk"><input type="checkbox" id="arcRest" checked> Các khớp còn lại (nội suy)</label>
+      <button id="btnTween" class="primary">✨ Tween giữa A ↔ B</button>
+      <p class="hint">Đường vàng = cổ tay phải, xanh cyan = mũi kiếm (xem trước trên Viewport).</p>
+
+      <h4>Số khung theo tài liệu (60Hz)</h4>
+      <div class="btnrow"><select id="specSel"></select></div>
+      <button id="btnSpecApply">📐 Khớp số khung tài liệu (60Hz)</button>
+
+      <h4>Easing keyframe hiện tại</h4>
+      <div class="btnrow"><select id="kfEase"></select></div>
+
+      <h4>Nối mượt 2 đòn</h4>
+      <div class="grid4">
+        <label>Đòn nguồn <select id="brFrom"></select></label>
+        <label>Đòn đích <select id="brTo"></select></label>
+        <label>Số khung nối <input type="number" id="brN" value="6" min="4" max="12"></label>
+        <label>Easing <select id="brEase"></select></label>
+      </div>
+      <button id="btnBridge" class="primary">Nối mượt Combo</button>
+
+      <h4>Rút gọn keyframe</h4>
+      <div class="grid4">
+        <label>Ngưỡng (độ) <input type="number" id="simThr" value="2.5" min="0.1" step="0.1"></label>
+      </div>
+      <button id="btnSimplify">Rút gọn (Simplify)</button>
+
+      <h4>Video Ghost</h4>
+      <button id="btnOpenVideoPop" class="primary">🎬 Mở bảng Video mẫu &amp; Thêm video</button>
+      <p class="hint">Bạn cũng có thể bấm nút <b>🎬 Video</b> ngay trên thanh trên cùng bất cứ lúc nào.</p>
+
+      <h4>Onion Skinning</h4>
+      <label class="chk"><input type="checkbox" id="onionOn"> Bóng trước (xanh) / sau (đỏ)</label>
+
+      <h4>VFX của chế độ Silhouette</h4>
+      <label class="row">Hệ <select id="vfxSys"></select></label>
+      <div id="vfxSliders"></div>
+    </div>
+  </aside>
+</main>
+
+<input type="file" id="fileJson" accept=".json,application/json" hidden>
+<input type="file" id="fileGlb" accept=".glb,model/gltf-binary" hidden>
+<input type="file" id="fileVideo" accept="video/*" hidden>
+<div id="drv" style="position:fixed;inset:56px 0 0;z-index:999;background:#0f1420;color:#e8ebed;padding:24px;overflow:auto"><div id="main">Đang tải từ Drive…</div><p id="drvMsg"></p></div>
+<script src="https://apis.google.com/js/api.js" async defer></script>
+<script src="../drive.js"></script>
+<script src="../pack.js"></script>
+<script src="drive-shim.js"></script>
+</body>
+</html>

@@ -22,7 +22,7 @@ a{color:var(--link)}
 button,input{font:inherit;color:inherit}
 [hidden]{display:none!important}
 .tabs{display:flex;border-bottom:1px solid var(--line)}
-.tabs a{flex:1;padding:8px;text-align:center;color:var(--dim);text-decoration:none;border-bottom:2px solid transparent}
+.tabs a{flex:1;padding:8px 2px;font-size:15px;white-space:nowrap;text-align:center;color:var(--dim);text-decoration:none;border-bottom:2px solid transparent}
 .tabs a.on{color:var(--tx);font-weight:600;border-color:var(--ac)}
 .btn{background:var(--card);border:1px solid var(--ac);border-radius:10px;padding:9px 16px;cursor:pointer;margin:6px 8px 0 0}
 .btn.go{background:var(--ac);color:#0e1417;font-weight:800}
@@ -62,18 +62,16 @@ iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;ba
 </style>
 </head>
 <body>
-<div class="tabs"><a href="./">✎ Ghi chú</a><a class="on" aria-current="page" href="so-tay.html">📖 Sổ dự án</a></div>
+<div class="tabs"><a href="./">✎ Ghi chú</a><a class="on" aria-current="page" href="so-tay.html">📖 Sổ</a><a href="bao-cao.html">📋 Báo cáo</a><a href="anim/">🎬 Hoạt ảnh</a></div>
 <header><a href="#home">Game Offline</a><span id="where"></span><button class="btn" id="fresh" hidden>Tải bản mới</button><button class="btn go" id="signin" hidden>Đăng nhập</button></header>
 <div id="wrap"><nav id="nav" aria-label="Mục lục"></nav><main id="main"><p class="meta">Đang mở sổ…</p></main></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <script src="https://apis.google.com/js/api.js" async defer></script>
 <script src="drive.js"></script>
+<script src="pack.js"></script>
 <script>
-// Nội dung riêng tư nằm ở một tệp gói trên Drive (trang này công khai, chỉ chứa mã): 12 chữ số = độ dài JSON, rồi JSON, rồi các tệp nhạc / trang nối đuôi.
-// Một tệp để chỉ xin quyền một lần; nhạc lấy từng đoạn theo D.files[tên] = [vị trí, độ dài, kiểu].
-const PACK = 'game-offline-tai-lieu.json';
-let D, docs, byId, packId, packMod, base;
+let docs, byId;
 const main = $('main'), setStatus = (s) => ($('where').textContent = s);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd');
@@ -141,15 +139,6 @@ async function mix(btn) {
 }
 
 const fail = (e) => Object.assign(document.createElement('p'), { className: 'meta', textContent: `Không tải được (${e.message}).` });
-const got = {};
-function file(name) {
-  return got[name] ??= (async () => {
-    const [at, len, type] = D.files[name] || (() => { throw new Error('không có tệp ' + name); })();
-    if ((await meta()).modifiedTime !== packMod) { $('fresh').hidden = false; throw new Error('sổ vừa có bản mới, bấm "Tải bản mới"'); }
-    const b = await range(base + at, len);
-    return new Blob([b], { type });
-  })().catch((e) => { delete got[name]; throw e; });
-}
 
 function doc(d) {
   document.body.className = ''; setStatus(d.p);
@@ -192,47 +181,11 @@ function route() {
   scrollTo(0, 0);
 }
 
-// ---- gói trên Drive ----
-const meta = async () => (await api(`${F}/${packId}?fields=modifiedTime,trashed`)).json();
-async function range(at, len) {
-  const r = await api(`${F}/${packId}?alt=media`, { headers: { Range: `bytes=${at}-${at + len - 1}` } }), b = await r.arrayBuffer();
-  const cut = r.status === 206 ? b : b.slice(at, at + len);
-  if (cut.byteLength !== len) throw new Error('tải thiếu dữ liệu');
-  return cut;
-}
 async function load() {
-  packId = LS.get('docsId', '');
-  try {
-    if (!packId) {
-      const q = new URLSearchParams({ q: `name='${PACK}' and 'me' in owners and trashed=false`, fields: 'files(id)' });
-      packId = (await (await api(F + '?' + q)).json()).files[0]?.id;
-      if (!packId) return say('Chưa thấy sổ trên Drive của tài khoản này.');
-      LS.set('docsId', packId);
-    }
-    const m = await meta();
-    if (m.trashed) { LS.set('docsId', ''); return say('Tệp sổ trên Drive đã bị xóa.'); }
-    const txt = (b) => new TextDecoder().decode(b), head = txt(await range(0, 12));
-    if (!/^\d{12}$/.test(head)) return say('Sổ trên Drive là bản cũ, chờ laptop tải bản mới lên.');
-    D = JSON.parse(txt(await range(12, +head))); base = 12 + +head; packMod = m.modifiedTime;
-  } catch (e) {
-    if (!/^HTTP 40[34]$/.test(e.message)) { say(`Không mở được sổ (${e.message}).`); if (!LS.get('rt', '')) needSignin(e); return; }
-    // Trang chưa được đọc tệp này: hiện nút mở hộp chọn của Google. Tìm lại mã tệp ở lần sau phòng khi tệp đã bị thay.
-    LS.set('docsId', '');
-    main.innerHTML = '<h1>Sổ dự án</h1><p>Lần đầu cần cho phép trang đọc sổ: bấm nút, chọn tệp hiện ra rồi bấm Chọn.</p><button class="btn go">🔓 Cho phép đọc sổ</button>';
-    main.lastChild.onclick = grant; return;
-  }
+  if (!await openPack()) return;
   docs = D.groups.flatMap((g) => g.items); byId = Object.fromEntries(docs.map((d) => [d.id, d]));
   $('nav').innerHTML = `<b>Nghe và xem</b><ul class="list">${[{ id: 'nhac', t: D.music.t }, ...D.pages].map(li).join('')}</ul>` + D.groups.map((g) => `<b>${esc(g.name)}</b><ul class="list">${g.items.map(li).join('')}</ul>`).join('');
   route();
-}
-function say(t) { main.innerHTML = `<p>${esc(t)}</p><button class="btn">Thử lại</button>`; main.lastChild.onclick = () => location.reload(); }
-async function grant() {
-  try {
-    const t = await ensureToken();
-    await new Promise((r) => gapi.load('picker', r));
-    new google.picker.PickerBuilder().addView(new google.picker.DocsView().setFileIds(packId)).setOAuthToken(t).setDeveloperKey(cfg.apiKey).setAppId(cfg.appId)
-      .setCallback((d) => { if (d.action === 'picked') load(); }).build().setVisible(true);
-  } catch (e) { needSignin(e); }
 }
 // Laptop tải bản mới lên trong lúc đang đọc: chỉ báo, không tự vẽ lại (khỏi mất chỗ đang đọc, đang nghe)
 document.addEventListener('visibilitychange', async () => {

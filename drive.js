@@ -1,4 +1,4 @@
-// Dùng chung cho index.html (ghi chú) và so-tay.html (sổ dự án): đăng nhập Google, gọi Drive.
+// Dùng chung cho index.html (ghi chú), so-tay.html (sổ dự án), bao-cao.html, anim/: đăng nhập Google, gọi Drive.
 // Trang dùng phải có nút #signin và hàm setStatus(chữ); muốn biết lúc có token thì đặt window.onToken.
 const $ = id => document.getElementById(id);
 const F = 'https://www.googleapis.com/drive/v3/files';
@@ -57,7 +57,7 @@ function signin() {
   // Chuyển cả trang sang Google (chạy được cả khi cài như ứng dụng, không cần cửa sổ bật lên); bản nháp đã nằm trong máy.
   const q = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: TOKEN_SERVER + '/cb', response_type: 'code', scope: SCOPES, access_type: 'offline', prompt: 'consent' });
   if (LS.get('email', '')) q.set('login_hint', LS.get('email', ''));
-  LS.set('back', /so-tay/.test(location.pathname) ? location.pathname.split('/').pop() + location.hash : '');
+  LS.set('back', /\/(so-tay\.html|bao-cao\.html|anim\/.*)$/.test(location.pathname) ? location.pathname + location.hash : '');
   location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
 }
 function gisToken() {
