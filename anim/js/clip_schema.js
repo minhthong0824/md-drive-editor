@@ -319,7 +319,7 @@ const LIMITS_R = {
 };
 for (const f of ['index', 'middle', 'ring', 'pinky']) {
   LIMITS_R[`${f}.01.R`] = R3([-15, 95], [0, 0], [-18, 18]);
-  LIMITS_R[`${f}.02.R`] = R3([0, 105], [0, 0], [0, 0]);
+  LIMITS_R[`${f}.02.R`] = R3([0, 112], [0, 0], [0, 0]);
   LIMITS_R[`${f}.03.R`] = R3([0, 85], [0, 0], [0, 0]);
 }
 const flipRange = ([a, b]) => [-b, -a];
@@ -343,6 +343,7 @@ export function clampEulerDeg(bn, rx, ry, rz) {
 // Tay trái dùng cùng số, đổi dấu ry, rz (ySign = zSign = −1 cho .L; rx giữ nguyên vì +rx gập ở cả hai tay).
 export const HAND_SIDE_SIGN = { R: { x: 1, y: 1, z: 1 }, L: { x: 1, y: -1, z: -1 } };
 const FG = (a, b, c) => [[a, 0, 0], [b, 0, 0], [c, 0, 0]];
+// fist, kiem, dao, thuong: số tính trên lưới ALexzart bằng rig_alexzart/7_the_nam.py (khép từng đốt tới khi chạm cán).
 export const HAND_PRESETS = {
   open: {
     label: 'Xòe', thumb: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
@@ -353,22 +354,55 @@ export const HAND_PRESETS = {
     index: FG(15, 20, 10), middle: FG(18, 25, 12), ring: FG(22, 30, 14), pinky: FG(26, 35, 16),
   },
   fist: {
-    label: 'Nắm chặt', thumb: [[40, 20, 30], [50, 0, 5], [60, 0, 0]],
-    index: FG(90, 100, 70), middle: FG(92, 102, 72), ring: FG(94, 104, 74), pinky: FG(95, 105, 75),
+    label: 'Nắm chặt', thumb: [[-10, -31, -6], [55, 0, 0], [54, 0, 0]],
+    index: FG(70, 108, 38), middle: FG(72, 108, 38), ring: FG(72, 108, 38), pinky: FG(74, 108, 38),
   },
   kiem: {
-    label: 'Cầm kiếm', thumb: [[35, 15, 25], [40, 0, 0], [35, 0, 0]],
-    index: FG(70, 90, 55), middle: FG(78, 95, 60), ring: FG(82, 98, 62), pinky: FG(86, 100, 64),
+    label: 'Cầm kiếm', thumb: [[4, -35, -8], [19, 0, 0], [18, 0, 0]],
+    index: FG(40, 52, 48), middle: FG(52, 50, 74), ring: FG(46, 60, 54), pinky: FG(44, 32, 60),
   },
   dao: {
-    label: 'Cầm đao', thumb: [[32, 12, 22], [38, 0, 0], [32, 0, 0]],
-    index: FG(65, 85, 50), middle: FG(72, 90, 55), ring: FG(78, 94, 58), pinky: FG(82, 96, 60),
+    label: 'Cầm đao', thumb: [[5, -35, -8], [16, 0, 0], [24, 0, 0]],
+    index: FG(38, 52, 44), middle: FG(50, 52, 68), ring: FG(44, 60, 50), pinky: FG(42, 34, 54),
   },
   thuong: {
-    label: 'Cầm thương', thumb: [[30, 10, 20], [30, 0, 0], [30, 0, 0]],
-    index: FG(60, 80, 45), middle: FG(65, 85, 50), ring: FG(70, 88, 52), pinky: FG(72, 90, 55),
+    label: 'Cầm thương', thumb: [[17, 10, -2], [0, 0, 0], [0, 0, 0]],
+    index: FG(34, 56, 30), middle: FG(48, 52, 64), ring: FG(42, 60, 46), pinky: FG(40, 34, 54),
   },
 };
+
+// Dáng nắm trước vòng 168 (4 ngón trỏ → út): chỉ để nhận ra trong clip cũ rồi thay bằng dáng mới.
+const OLD_GRIPS = { fist: [[90, 100, 70], [92, 102, 72], [94, 104, 74], [95, 105, 75]], kiem: [[70, 90, 55], [78, 95, 60], [82, 98, 62], [86, 100, 64]], dao: [[65, 85, 50], [72, 90, 55], [78, 94, 58], [82, 96, 60]], thuong: [[60, 80, 45], [65, 85, 50], [70, 88, 52], [72, 90, 55]] };
+const OLD_FINGERS = ['index', 'middle', 'ring', 'pinky'];
+function quatXYZ(x, y, z) { // qx·qy·qz, cùng thứ tự Euler 'XYZ' của three.js
+  const [a, b, c] = [x, y, z].map((d) => (d * Math.PI) / 360);
+  const [s1, s2, s3] = [a, b, c].map(Math.sin); const [c1, c2, c3] = [a, b, c].map(Math.cos);
+  return [s1 * c2 * c3 + c1 * s2 * s3, c1 * s2 * c3 - s1 * c2 * s3, c1 * c2 * s3 + s1 * s2 * c3, c1 * c2 * c3 - s1 * s2 * s3];
+}
+/** 15 góc ngón (delta [x,y,z,w]) của một dáng tay: { 'index.01.R': [...], ... }. */
+export function handPresetQuats(presetId, side, k = 1) {
+  const sg = HAND_SIDE_SIGN[side]; const out = {};
+  for (const f of FINGERS) HAND_PRESETS[presetId][f].forEach(([x, y, z], j) => { out[`${f}.0${j + 1}.${side}`] = quatXYZ(x * k * sg.x, y * k * sg.y, z * k * sg.z); });
+  return out;
+}
+/** Thay dáng nắm cũ trong clip bằng dáng mới (sửa trực tiếp); tay phải cầm vũ khí mà clip không có khóa ngón thì gắn luôn dáng cầm. Chạy lại không đổi gì. Trả số khung đã đổi. */
+export function regripClip(clip) {
+  let n = 0;
+  const armed = !!OLD_GRIPS[clip.weapon];
+  const noFingers = !clip.keyframes.some((k) => Object.keys(k.bones).some((b) => /^(?:thumb|index|middle|ring|pinky)[.]\d+[.]R$/.test(b)));
+  for (const k of clip.keyframes) {
+    for (const side of ['R', 'L']) {
+      const deg = OLD_FINGERS.flatMap((f) => [1, 2, 3].map((j) => { const q = k.bones[`${f}.0${j}.${side}`]; return q ? (2 * Math.atan2(Math.hypot(q[0], q[1], q[2]), Math.abs(q[3])) * 180) / Math.PI : 0; }));
+      let put = side === 'R' && armed && noFingers ? [clip.weapon, 1] : null;
+      for (const [id, g] of Object.entries(OLD_GRIPS)) {
+        const want = g.flat(); const r = deg.reduce((a, v) => a + v, 0) / want.reduce((a, v) => a + v, 0);
+        if (!put && r > 0.6 && want.every((v, i) => Math.abs(deg[i] - v * r) < 1)) put = side === 'R' && armed ? [clip.weapon, 1] : [id, Math.min(1, r)];
+      }
+      if (put) { Object.assign(k.bones, handPresetQuats(put[0], side, put[1])); n++; }
+    }
+  }
+  return n;
+}
 
 // Bấm vào thân xương chi => kéo đầu chi bằng IK của chuỗi này.
 export const SEGMENT_TO_IK_CHAIN = {};

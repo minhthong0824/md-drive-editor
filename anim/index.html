@@ -71,11 +71,13 @@
     <div id="viewport">
       <video id="ghostVideo" muted playsinline preload="auto" loop></video>
       <canvas id="gl"></canvas>
+      <div id="panes">
+        <div class="pane" id="pane0"><span class="seg pviews"><button data-view="side">Cạnh</button><button data-view="front">Trước</button><button data-view="top">Trên</button><button data-view="three">Chéo</button></span></div>
+        <div class="pane" id="pane1"><span class="seg pviews"><button data-view="side">Cạnh</button><button data-view="front">Trước</button><button data-view="top">Trên</button><button data-view="three">Chéo</button></span></div>
+      </div>
 
       <div id="vpToolbar" class="floatbar">
-        <button data-view="front">Trước</button>
-        <button data-view="side">Cạnh</button>
-        <button data-view="three">Chéo</button>
+        <button id="btnSplit" title="Chia đôi khung nhìn: hai hướng cùng lúc, chỉnh được ở cả hai">◫ 2 khung</button>
         <button id="gizmoMode" title="Đổi Dịch / Xoay (G / R)">↔ Dịch</button>
         <button id="btnLockLower" class="on" title="Chỉ chỉnh thân trên: hông và hai chân giữ nguyên. Trong game, chân lấy từ clip chạy khi vừa đánh vừa đi">🔒 Khóa eo + chân</button>
         <button id="btnWholeBody" title="Dời toàn bộ nhân vật mà không thay đổi bất kỳ chi nào">🚶 Dời cả người</button>
@@ -183,11 +185,10 @@
         <button data-act="markA" title="Lấy khung hiện tại làm mốc A">Mốc A</button>
         <button data-act="markB" title="Mốc B (hoặc Shift+Click khung)">Mốc B</button>
         <button data-act="tween" class="primary" title="Tween giữa A ↔ B">✨ Tween</button>
-        <div id="tlTrack">
-          <div id="tlPhases"></div>
-          <input type="range" id="tlRange" min="0" max="0" step="1" value="0">
-          <div id="tlKeys"></div>
-        </div>
+        <button id="btnPlayAB" title="Phát lặp riêng đoạn A – B để soi nhịp">▶ Phát A–B</button>
+        <button id="btnPace" title="Mở đồ thị nhịp: đoạn nào nhanh, đoạn nào chậm">⏱ Nhịp</button>
+        <button id="btnOnion" title="Bóng mờ của khung trước (xanh) và sau (đỏ)">👥 Bóng mờ</button>
+        <span class="seg"><button id="btnPrevF" title="Lùi một khung (←)">◀ Khung</button><button id="btnNextF" title="Tới một khung (→)">Khung ▶</button></span>
       </div>
       <div class="tl-row" id="stripRow">
         <div id="frameStrip" aria-label="Dãy khung"></div>
@@ -320,6 +321,10 @@
         <label>Số khung trung gian <input type="number" id="twN" value="4" min="0"></label>
         <label>Easing <select id="twEase"></select></label>
       </div>
+      <h4>Nhịp: đoạn nào nhanh, đoạn nào chậm</h4>
+      <svg id="paceSvg" viewBox="0 0 300 140" role="img" aria-label="Đồ thị nhịp: kéo chấm lên cho nhanh, xuống cho chậm"></svg>
+      <p class="hint">Kéo 5 chấm lên = đoạn đó nhanh, xuống = chậm. Vạch dưới đồ thị và chấm trắng trên khung nhìn là từng khung hình: thưa = nhanh, dày = chậm. Tổng số khung không đổi.</p>
+      <button id="btnRepace" title="Giữ mọi dáng đang có giữa A và B, chỉ dời nhanh / chậm">⏱ Chỉ đổi nhịp A ↔ B (giữ nguyên dáng)</button>
       <label class="row">Đường cung <select id="arcMode"></select></label>
       <div id="arcSliders"></div>
       <label class="chk"><input type="checkbox" id="arcR" checked> Cánh tay phải &amp; vai</label>

@@ -35,6 +35,7 @@ const handSides = (side) => {
 const HELPERS = ['L', 'R'].flatMap((s) => [
   [`shoulder_h.${s}`, `upper_arm.${s}`, 0.5, true], [`elbow_h.${s}`, `forearm.${s}`, 0.5, true], [`hip_h.${s}`, `thigh.${s}`, 0.5, true], [`knee_h.${s}`, `shin.${s}`, 0.5, true],
   [`forearm_t1.${s}`, `forearm.${s}.001`, 1 / 3, false], [`forearm_t2.${s}`, `forearm.${s}.001`, 2 / 3, false],
+  ...FINGERS.flatMap((f) => [1, 2, 3].filter((j) => f !== 'thumb' || j > 1).map((j) => [`${f}_h${j}.${s}`, `${f}.0${j}.${s}`, 0.5, true])), // đốt ngón
 ]);
 const HELPER_GROW = 0.7;
 const PRONATE_MAX = D2R(85); // cẳng tay người lật tối đa mỗi phía

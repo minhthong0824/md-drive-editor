@@ -5,15 +5,15 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   EDITABLE_BONES, BONE_GROUPS, FINGERS, MOVE_FRAME_SPECS, SEGMENT_TO_IK_CHAIN, createEmptyClip, createEmptyPose, normalizeClipDoc,
-  upsertKeyframe, deleteKeyframe, getKeyframeAt, getAttackPhase, getBoneLimits, getMoveFrameSpec, retimeClipToSpec,
+  upsertKeyframe, deleteKeyframe, getKeyframeAt, getAttackPhase, getBoneLimits, getMoveFrameSpec, retimeClipToSpec, regripClip,
 } from './clip_schema.js';
 import { NguoiRigController, LOWER_BONE_RE } from './rig_math.js';
 import {
   solveTwoBoneIK, IK_CHAINS, snapFeetToFloor, applyPinnedLimbs, captureWeaponHandLock, solveWeaponLockedHands, captureFootAnchors,
-  movePelvisWithLegIK, dragSpineBoneIK, syncWeaponAndSecondaryHandFromDriver, checkFloorContacts, groundLimbToFloor, clampTargetAboveFloor,
+  movePelvisWithLegIK, dragSpineBoneIK, syncWeaponAndSecondaryHandFromDriver, computeWeaponFromLockedHand, checkFloorContacts, groundLimbToFloor, clampTargetAboveFloor,
 } from './ik_solver.js';
 import {
-  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS,
+  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, repaceFrames, paceEase, paceOf, EASINGS,
 } from './tween_engine.js';
 import {
   createWeapons, createCharacterMaterials, VFX_SYSTEMS, SkeletonOverlay, SlashTrail, OnionSkinManager, pickBoneFromMesh,
@@ -31,18 +31,17 @@ const WEAPON_NAMES = { kiem: 'Kiếm', dao: 'Đao', thuong: 'Thương', none: 'K
 
 // ---------------- trạng thái ----------------
 const S = {
-  meta: null, baseDoc: null, draftDoc: null, userDoc: null, originals: {}, clipName: '', frameF: 0, frame: 0, playing: false, loop: true, playSpeed: 1,
+  meta: null, baseDoc: null, draftDoc: null, userDoc: null, originals: {}, clipName: '', frameF: 0, frame: 0, playing: false, playAB: false, loop: true, playSpeed: 1,
   sel: null, gizmoMode: 'translate', dragging: false, dirty: false, lastDragEnd: 0, wholeBody: false,
   ik: {}, pins: { 'leg.L': null, 'leg.R': null, 'arm.L': null, 'arm.R': null }, svgJoint: 'fk', cellW: 34, clipboard: null, weaponState: defaultWeapon(),
   mode: 'edit', matMode: 'parts16', vfxSys: 'none', vfxLevel: 3, history: new HistoryStack(200),
   videos: [], ghostOn: false, model: null,
   touchMode: 'ik', axis: 'xyz', xray: false, altDown: false, xrayLatch: false, hideBones: false, limbBone: {},
   weaponLocks: { R: null, L: null }, manualUnlocked: {}, markA: 0, markB: 1, hand: { side: 'R', preset: null },
-  lockLower: true, arcDir: [0, 1, 0],
+  lockLower: true, arcDir: [0, 1, 0], pace: null, split: localStorage.getItem('animSplit') !== '0',
 };
 const IK_NAMES = { 'arm.R': 'tay phải', 'arm.L': 'tay trái', 'leg.R': 'chân phải', 'leg.L': 'chân trái' };
 const PHASE_LBL = { startup: '🟡 Chuẩn bị ra đòn (Startup)', active: '🔴 Ra đòn (Active)', recovery: '🟠 Kết thúc đòn (Recovery)' };
-const PHASE_COL = { startup: '#eab308', active: '#ef4444', recovery: '#f97316' };
 const FINGER_RE = /^(thumb|index|middle|ring|pinky)[.]/;
 const limbOf = (bn) => SEGMENT_TO_IK_CHAIN[bn] || null;
 /** Xương ngón / bàn tay -> hand.X để chạm lưới bàn tay vẫn kéo cả tay. */
@@ -60,14 +59,39 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true,
 renderer.setClearColor(0x000000, 0);
 renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 100);
-camera.position.set(-2.8, 1.45, 2.8);
-const orbit = new OrbitControls(camera, canvas);
-orbit.target.set(0, 0.95, 0);
-orbit.enableDamping = true;
-orbit.minDistance = 1.2;
-orbit.maxDistance = 14;
-orbit.update();
+// Hai khung nhìn cùng một cảnh: mỗi khung có camera, OrbitControls và gizmo riêng nên chỉnh được ở cả hai. Khung 0 là khung chính (Chơi thử chỉ dùng khung này).
+const VIEWS = { side: [-4.2, 1.15, 0], front: [0, 1.1, 4.2], top: [0, 5.2, 0.01], three: [-2.8, 1.45, 2.8] };
+const panes = ['#pane0', '#pane1'].map((id) => {
+  const el = $(id);
+  const cam = new THREE.PerspectiveCamera(38, 1, 0.05, 100);
+  const orb = new OrbitControls(cam, el);
+  orb.enableDamping = true;
+  orb.minDistance = 0.3;
+  orb.maxDistance = 14;
+  const gizmo = new TransformControls(cam, el);
+  gizmo.size = 0.85;
+  scene.add(gizmo.getHelper());
+  return { el, camera: cam, orbit: orb, tc: gizmo };
+});
+const { camera, orbit } = panes[0];
+const eachTc = (fn) => panes.forEach((p) => fn(p.tc));
+/** Đặt góc nhìn một khung; khung hẹp thì lùi camera ra cho đủ người + kiếm. */
+function setView(p, name) {
+  const k = Math.max(1, 0.8 / (p.camera.aspect || 1));
+  p.orbit.target.set(0, 0.95, 0);
+  p.camera.position.set(...VIEWS[name]).sub(p.orbit.target).multiplyScalar(k).add(p.orbit.target);
+  p.orbit.update();
+  p.view = name;
+  $$('[data-view]', p.el).forEach((b) => b.classList.toggle('on', b.dataset.view === name));
+}
+function setSplit(on) {
+  S.split = on;
+  localStorage.setItem('animSplit', on ? '1' : '0');
+  document.body.classList.toggle('split', on);
+  $('#btnSplit').classList.toggle('on', on);
+  resize();
+  if (on) { setView(panes[0], 'side'); setView(panes[1], 'front'); } else setView(panes[0], 'three');
+}
 
 const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x1a2030, 0.9); scene.add(hemi);
 const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(3, 5, 4); scene.add(key);
@@ -88,14 +112,14 @@ const arcLines = { hand: mkArcLine(0xfacc15), tip: mkArcLine(0x22d3ee) };
 // Chấm kéo ở đỉnh cung tween
 const arcHandle = new THREE.Mesh(new THREE.SphereGeometry(0.035, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfacc15, depthTest: false }));
 arcHandle.renderOrder = 1001; arcHandle.visible = false; scene.add(arcHandle);
+// Mỗi khung hình một chấm trên đường đi: chấm thưa = nhanh, chấm dày = chậm
+const arcDots = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xffffff, size: 5, sizeAttenuation: false, depthTest: false }));
+arcDots.renderOrder = 1000; arcDots.frustumCulled = false; arcDots.visible = false; scene.add(arcDots);
 const arcMid = new THREE.Vector3(); // giữa đường thẳng A → B, gốc để đo độ lệch khi kéo
 
 // Gizmo: dùng proxy (xương / body / vũ khí) hoặc tay cầm IK
 const proxy = new THREE.Object3D();
 scene.add(proxy);
-const tc = new TransformControls(camera, canvas);
-tc.size = 0.85;
-scene.add(tc.getHelper());
 const ikHandles = {};
 for (const id of Object.keys(IK_CHAINS)) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12),
@@ -110,8 +134,23 @@ function resize() {
   const h = viewport.clientHeight;
   if (!w || !h) return;
   renderer.setSize(w, h, false);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
+  for (const p of panes) {
+    if (!p.el.clientWidth) continue;
+    p.camera.aspect = p.el.clientWidth / p.el.clientHeight;
+    p.camera.updateProjectionMatrix();
+  }
+}
+function renderPanes() {
+  const H = viewport.clientHeight;
+  renderer.setScissorTest(true);
+  for (const p of panes) {
+    const w = p.el.clientWidth; const h = p.el.clientHeight;
+    if (!w || !h) continue;
+    const r = [p.el.offsetLeft, H - p.el.offsetTop - h, w, h];
+    renderer.setViewport(...r); renderer.setScissor(...r);
+    for (const q of panes) q.tc.getHelper().visible = q === p && !!q.tc.object;
+    renderer.render(scene, p.camera);
+  }
 }
 new ResizeObserver(resize).observe(viewport);
 
@@ -163,8 +202,25 @@ function ownClip() {
 }
 function prepareDoc(doc) {
   doc = normalizeClipDoc(doc);
-  for (const c of doc.clips) c.fps = c.fps || doc.fps;
+  for (const c of doc.clips) { c.fps = c.fps || doc.fps; regripClip(c); holdWeapon(c); }
   return doc;
+}
+/** Clip cũ lưu vũ khí theo tọa độ nhân vật ('free') dù đang cầm trên tay: đổi sang gắn tay để giữa hai khung vũ khí không rời bàn tay. Xa tay trên 15 cm là rời tay thật, giữ nguyên. */
+function holdWeapon(c) {
+  if (!rig || !weapons[c.weapon]) return;
+  for (const k of c.keyframes) {
+    if (k.weapon?.attach !== 'free') continue;
+    rig.applyPose(k);
+    const W = rig.computeWeaponWorldTransform(k.weapon);
+    for (const attach of ['hand.R', 'hand.L']) {
+      const home = rig.computeWeaponWorldTransform({ attach });
+      const d = home.position.distanceTo(W.position);
+      if (d > 0.15) continue;
+      const near = d < 0.06 && R2D(home.quaternion.angleTo(W.quaternion)) < 8; // lệch ít = chỗ gắn cũ, đưa về đúng lòng bàn tay
+      k.weapon = near ? { ...defaultWeapon(), attach } : weaponLocal(attach, W.position, W.quaternion);
+      break;
+    }
+  }
 }
 function syncHistoryUi() {
   const u = Math.max(0, S.history.index);
@@ -219,11 +275,13 @@ function placeWeapon(state, kind) {
   w.position.copy(t.position);
   w.quaternion.copy(t.quaternion);
 }
-function setWeaponFromWorld(pos, quat) {
-  const w = S.weaponState;
-  const mount = S.meta.weaponMounts?.[w.attach];
-  if (mount && rig.bones[w.attach]) {
-    const hand = rig.bones[w.attach];
+function setWeaponFromWorld(pos, quat) { Object.assign(S.weaponState, weaponLocal(S.weaponState.attach, pos, quat)); }
+/** Trạng thái vũ khí (gắn vào `attach`) ứng với vị trí + hướng world. */
+function weaponLocal(attach, pos, quat) {
+  const w = { attach };
+  const mount = S.meta.weaponMounts?.[attach];
+  if (mount && rig.bones[attach]) {
+    const hand = rig.bones[attach];
     hand.updateWorldMatrix(true, false);
     const mQ = new Q().fromArray(mount.rot).normalize();
     const local = hand.worldToLocal(pos.clone()).sub(new V3().fromArray(mount.pos)).applyQuaternion(mQ.clone().invert());
@@ -235,6 +293,14 @@ function setWeaponFromWorld(pos, quat) {
     w.pos = rig.modelRoot.worldToLocal(pos.clone()).toArray();
     w.rot = qArr(rig.modelRoot.getWorldQuaternion(new Q()).invert().multiply(quat));
   }
+  return w;
+}
+/** Vũ khí để ghi vào keyframe: tay đang khóa thì luôn gắn vào tay đó, đúng chỗ nắm (kể cả khi kéo quá tầm tay). */
+function heldWeapon() {
+  const side = S.weaponLocks.R ? 'R' : S.weaponLocks.L ? 'L' : null;
+  if (!side || !weapons[curClip().weapon]) return S.weaponState;
+  const w = computeWeaponFromLockedHand(rig, side, S.weaponLocks[side]);
+  return weaponLocal(`hand.${side}`, w.position, w.quaternion);
 }
 
 // ---------------- áp pose lên khung ----------------
@@ -259,10 +325,10 @@ function applyFrame() {
 
 /** Dáng sắp ghi; đang khóa eo + chân thì thân dưới lấy lại từ clip (dán dáng, đối xứng, về Idle chỉ đổi thân trên). */
 function poseToStore(clip) {
-  const pose = rig.extractPose(S.weaponState);
-  if (!S.lockLower || !clip.keyframes.length) return pose;
-  const out = rig.mergeLower(pose, sampleClipPose(clip, S.frame));
+  const pose = rig.extractPose(heldWeapon());
+  const out = S.lockLower && clip.keyframes.length ? rig.mergeLower(pose, sampleClipPose(clip, S.frame)) : pose;
   S.weaponState = structuredClone(out.weapon);
+  ensureFreeForLocks();
   placeWeapon(S.weaponState, clip.weapon);
   return out;
 }
@@ -394,18 +460,21 @@ function applyAxisVis() {
     const lk = (r) => r[0] === 0 && r[1] === 0;
     if (lim && !(lk(lim.x) && lk(lim.y) && lk(lim.z))) v = { x: !lk(lim.x), y: !lk(lim.y), z: !lk(lim.z) };
   }
-  tc.showX = v.x; tc.showY = v.y; tc.showZ = v.z;
+  eachTc((tc) => { tc.showX = v.x; tc.showY = v.y; tc.showZ = v.z; });
 }
 function attachGizmo() {
   const sel = S.sel;
-  if (!sel || S.mode !== 'edit') { tc.detach(); return; }
+  if (!sel || S.mode !== 'edit') { eachTc((tc) => tc.detach()); return; }
+  eachTc((tc) => attachTc(tc, sel));
+  applyAxisVis();
+  syncGizmo();
+}
+function attachTc(tc, sel) {
   if (sel.type === 'bone') { tc.setMode('rotate'); tc.setSpace('local'); tc.attach(proxy); }
   else if (sel.type === 'body') { tc.setMode(S.gizmoMode); tc.setSpace(S.gizmoMode === 'rotate' ? 'local' : 'world'); tc.attach(proxy); }
   else if (sel.type === 'weapon') { tc.setMode(S.gizmoMode); tc.setSpace('local'); tc.attach(proxy); }
   else if (sel.type === 'ik') { tc.setMode('translate'); tc.setSpace('world'); tc.attach(ikHandles[sel.name]); }
   else if (sel.type === 'spineIk') { tc.setMode('translate'); tc.setSpace('world'); tc.attach(proxy); }
-  applyAxisVis();
-  syncGizmo();
 }
 
 function syncGizmo() {
@@ -592,8 +661,8 @@ function followHandLock(sel) {
   setWeaponFromWorld(w.position, w.quaternion);
   placeWeapon(S.weaponState, curClip().weapon);
 }
-tc.addEventListener('dragging-changed', (e) => {
-  orbit.enabled = !e.value && !(S.mode === 'play' && $('#ptCam').checked);
+eachTc((tc) => tc.addEventListener('dragging-changed', (e) => {
+  for (const p of panes) p.orbit.enabled = !e.value && !(S.mode === 'play' && $('#ptCam').checked);
   S.dragging = e.value;
   footAnchors = null;
   if (e.value) {
@@ -606,8 +675,8 @@ tc.addEventListener('dragging-changed', (e) => {
     syncGizmo();
     refreshSliders();
   }
-});
-tc.addEventListener('objectChange', () => {
+}));
+eachTc((tc) => tc.addEventListener('objectChange', () => {
   const sel = S.sel;
   if (!sel || !rig) return;
   if (sel.type === 'bone') rig.setBoneWorldQuaternion(sel.name, proxy.quaternion);
@@ -630,7 +699,7 @@ tc.addEventListener('objectChange', () => {
   if (sel.type !== 'weapon' && !(sel.type === 'body' && S.gizmoMode !== 'rotate' && isRigidBodyMove())) followHandLock(sel);
   edited();
   refreshSliders();
-});
+}));
 
 function solveIkHandle(id) {
   const h = ikHandles[id];
@@ -715,7 +784,7 @@ function refreshSliders() {
   [...w.pos, R2D(eu.x), R2D(eu.y), R2D(eu.z)].forEach((v, i) => sl.weapon[i].set(v));
   const c = curClip();
   $$('#wpKind button').forEach((b) => b.classList.toggle('on', b.dataset.k === c?.weapon));
-  $$('#wpAttach button').forEach((b) => b.classList.toggle('on', b.dataset.a === w.attach));
+  $$('#wpAttach button').forEach((b) => b.classList.toggle('on', b.dataset.a === (S.weaponLocks.R ? 'hand.R' : S.weaponLocks.L ? 'hand.L' : w.attach)));
   const kf = c && getKeyframeAt(c, S.frame);
   $('#kfEase').disabled = !kf;
   if (kf) $('#kfEase').value = kf.easing;
@@ -785,25 +854,11 @@ function refreshTimeline() {
   const c = curClip();
   if (!c) return;
   const max = Math.max(0, c.totalFrames - 1);
-  const r = $('#tlRange');
-  r.max = max; r.value = S.frame;
   $('#inTotal').value = c.totalFrames;
   const lm = c.landmarks || {};
   $('#lmStartup').value = lm.startupEnd ?? ''; $('#lmAS').value = lm.activeStart ?? ''; $('#lmAE').value = lm.activeEnd ?? ''; $('#lmRec').value = lm.recoveryEnd ?? '';
-  const pc = (f) => `${max ? (f / max) * 100 : 0}%`;
-  const ph = $('#tlPhases');
-  ph.innerHTML = '';
   let sum = '';
   if (c.landmarks) {
-    if (c.totalFrames <= 150) {
-      const w = 100 / Math.max(1, max);
-      for (let f = 0; f <= max; f++) {
-        ph.insertAdjacentHTML('beforeend', `<i class="cell" data-f="${f}" style="left:calc(${pc(f)} - ${w / 2}%);width:${w}%;background:${PHASE_COL[getAttackPhase(c, f)]}"></i>`);
-      }
-    } else {
-      const seg = (a, b, color) => { const i = document.createElement('i'); i.style.left = pc(a); i.style.width = `${max ? ((b - a) / max) * 100 : 0}%`; i.style.background = color; ph.appendChild(i); };
-      seg(0, lm.activeStart, PHASE_COL.startup); seg(lm.activeStart, lm.activeEnd, PHASE_COL.active); seg(lm.activeEnd, max, PHASE_COL.recovery);
-    }
     sum = `Chuẩn bị: f0–${lm.activeStart - 1} (${lm.activeStart}f) · Ra đòn: f${lm.activeStart}–${lm.activeEnd} (${lm.activeEnd - lm.activeStart + 1}f) · Kết thúc: f${lm.activeEnd + 1}–${max} (${max - lm.activeEnd}f)`;
   }
   const spec = MOVE_FRAME_SPECS[specKeyOf(c)];
@@ -813,8 +868,6 @@ function refreshTimeline() {
   $('#specBadge').hidden = !off;
   $('#tlRetime').hidden = !off;
   if (off) $('#specBadge').textContent = `⚠ ${c.totalFrames}f @ ${c.fps || 24}Hz ≠ chuẩn ${spec.totalFrames}f @ ${spec.fps}Hz`;
-  const mk = (f, k) => `<u class="mk ${k}" style="left:${pc(Math.min(f, max))}">${k.toUpperCase()}</u>`;
-  $('#tlKeys').innerHTML = c.keyframes.map((k) => `<b data-f="${k.frame}" style="left:${pc(k.frame)}"></b>`).join('') + mk(S.markA, 'a') + mk(S.markB, 'b');
   buildStrip(c);
   updateCursor();
   refreshSliders();
@@ -842,8 +895,6 @@ function updateCursor() {
   $('#frameLbl').textContent = `Khung ${S.frame}/${c.totalFrames - 1}`;
   const ph = getAttackPhase(c, S.frame);
   $('#phaseLbl').textContent = ph ? PHASE_LBL[ph] : '';
-  const r = $('#tlRange');
-  if (+r.value !== S.frame) r.value = S.frame;
   const cell = $('#frameStrip').children[S.frame] || null;
   if (cell !== stripCur) {
     stripCur?.classList.remove('cur');
@@ -851,8 +902,6 @@ function updateCursor() {
     stripCur = cell;
     cell?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }
-  $$('#tlKeys b').forEach((b) => b.classList.toggle('cur', +b.dataset.f === S.frame));
-  $$('#tlPhases i.cell').forEach((b) => b.classList.toggle('cur', +b.dataset.f === S.frame));
 }
 function gotoFrame(f) {
   if (S.dirty) commitEdit();
@@ -862,11 +911,24 @@ function gotoFrame(f) {
   S.playing = false; syncPlayBtn();
   applyFrame();
 }
-function syncPlayBtn() { $('#btnPlay').textContent = S.playing ? '⏸' : '▶'; }
-function togglePlay() {
+function syncPlayBtn() {
+  const ab = S.playing && S.playAB;
+  $('#btnPlay').textContent = S.playing && !ab ? '⏸' : '▶';
+  $('#btnPlayAB').textContent = ab ? '⏸ Phát A–B' : '▶ Phát A–B';
+  $('#btnPlayAB').classList.toggle('on', !!ab);
+}
+/** Khung đầu, cuối của lần phát: cả clip, hoặc chỉ đoạn A–B. */
+const playSpan = () => {
+  const end = curClip().totalFrames - 1;
+  return S.playAB ? [Math.min(S.markA, S.markB), Math.min(end, Math.max(S.markA, S.markB))] : [0, end];
+};
+/** ab = true: lặp riêng đoạn A–B để soi nhịp. Đang phát kiểu kia thì chuyển luôn sang kiểu này. */
+function togglePlay(ab = S.playing && S.playAB) {
   if (S.dirty) commitEdit();
-  S.playing = !S.playing;
-  if (S.playing && S.frameF >= curClip().totalFrames - 1) S.frameF = 0;
+  S.playing = !S.playing || S.playAB !== ab;
+  S.playAB = ab;
+  const [lo, hi] = playSpan();
+  if (S.playing && (S.frameF >= hi || S.frameF < lo)) S.frameF = lo;
   if (!S.playing) { S.frameF = Math.round(S.frameF); S.frame = S.frameF; applyFrame(); }
   syncPlayBtn();
 }
@@ -881,25 +943,39 @@ function setMark(which) {
   if (which === 'A') S.markA = S.frame; else S.markB = S.frame;
   syncMarkInputs(); refreshTimeline();
 }
-const arcOptions = () => ({
-  count: Math.max(0, Math.round(+$('#twN').value) || 0), easing: $('#twEase').value, arcMode: $('#arcMode').value,
+/** Easing của lần tween: tên có sẵn, hoặc hàm từ đồ thị nhịp khi đang chọn "Tự kéo". */
+function tweenEase() {
+  const v = $('#twEase').value;
+  if (v !== 'custom') { S.pace = null; return v; }
+  S.pace = S.pace || paceOf('linear');
+  return paceEase(S.pace);
+}
+const arcOptions = (easing = tweenEase()) => ({
+  count: S.pace ? Infinity : Math.max(0, Math.round(+$('#twN').value) || 0), easing, arcMode: $('#arcMode').value, // nhịp tự kéo cần đủ mọi khung giữa
   arcHeight: sl.arc ? +sl.arc.el.value : 0.35, arcDir: S.arcDir,
   affectRightArm: $('#arcR').checked, affectLeftArm: $('#arcL').checked, affectWeapon: $('#arcW').checked,
   weaponLocks: S.weaponLocks.R || S.weaponLocks.L ? S.weaponLocks : null,
 });
-function setArcLine(line, pts) {
-  line.visible = pts.length > 1;
-  if (line.visible) line.geometry.setFromPoints(pts.map((p) => new V3(...p)));
+/** Số điểm đổi theo khoảng A–B, mà setFromPoints không đổi được cỡ của hình đã có: tạo hình mới. */
+function setPoints(obj, pts) {
+  obj.visible = pts.length > 1;
+  if (!obj.visible) return;
+  obj.geometry.dispose();
+  obj.geometry = new THREE.BufferGeometry().setFromPoints(pts.map((p) => new V3(...p)));
 }
-function hideArc() { arcLines.hand.visible = arcLines.tip.visible = arcHandle.visible = false; }
+function hideArc() { arcLines.hand.visible = arcLines.tip.visible = arcHandle.visible = arcDots.visible = false; }
 function updateArcPreview() {
+  drawPace();
   const c = curClip();
   const lo = Math.min(S.markA, S.markB); const hi = Math.max(S.markA, S.markB);
   const onTweenTab = $('#tab-tween')?.classList.contains('on');
   if (!rig || !c || S.mode !== 'edit' || S.dirty || !onTweenTab || hi - lo < 1 || hi > c.totalFrames - 1) return hideArc();
-  const r = computeArcPreviewPoints(sampleClipPose(c, lo), sampleClipPose(c, hi), arcOptions(), rig, 24);
-  setArcLine(arcLines.hand, r.hand);
-  setArcLine(arcLines.tip, r.weaponTip);
+  const steps = (hi - lo) * Math.max(1, Math.ceil(24 / (hi - lo)));
+  const r = computeArcPreviewPoints(sampleClipPose(c, lo), sampleClipPose(c, hi), arcOptions(), rig, steps);
+  const per = steps / (hi - lo);
+  setPoints(arcDots, [r.hand, r.weaponTip].flatMap((l) => l.filter((_, i) => i % per === 0)));
+  setPoints(arcLines.hand, r.hand);
+  setPoints(arcLines.tip, r.weaponTip);
   arcMid.fromArray(r.mid);
   arcHandle.position.fromArray(r.handle);
   arcHandle.visible = true;
@@ -942,6 +1018,58 @@ function doTween() {
   // shortcut: thân dưới chỉ giữ đúng tại các khung trung gian được tạo; ít khung hơn mặc định thì chân giữa hai khung là nội suy
   if (before) for (const k of c.keyframes) if (k.frame > lo && k.frame < hi) Object.assign(k, rig.mergeLower(k, sampleClipPose(before, k.frame)));
   refreshTimeline(); pushHistory(); applyFrame(); toast(`Đã Tween f${lo} ↔ f${hi} (1 bước Undo)`);
+}
+/** Giữ mọi dáng đang có giữa A và B, chỉ đổi đoạn nào nhanh / chậm theo đồ thị nhịp. */
+function doRepace() {
+  if (S.dirty) commitEdit();
+  const c = ownClip();
+  const lo = Math.min(S.markA, S.markB); const hi = Math.max(S.markA, S.markB);
+  if (hi - lo < 2 || hi > c.totalFrames - 1 || lo < 0) return toast('Mốc A, B phải cách nhau ≥ 2 và nằm trong clip', true);
+  const before = S.lockLower ? structuredClone(c) : null;
+  repaceFrames(c, lo, hi, tweenEase());
+  if (before) for (const k of c.keyframes) if (k.frame > lo && k.frame < hi) Object.assign(k, rig.mergeLower(k, sampleClipPose(before, k.frame)));
+  refreshTimeline(); pushHistory(); applyFrame(); toast(`Đã đổi nhịp f${lo} ↔ f${hi}, đường đi giữ nguyên (1 bước Undo)`);
+}
+// Đồ thị nhịp: ngang = thời gian A → B, cao = nhanh. Hàng vạch dưới = chỗ nhân vật ở từng khung (vạch thưa = nhanh).
+const PACE = { x0: 12, x1: 288, y0: 104, h: 92, max: 3 };
+const paceX = (t) => PACE.x0 + t * (PACE.x1 - PACE.x0);
+const paceY = (v) => PACE.y0 - (Math.min(PACE.max, v) / PACE.max) * PACE.h;
+function drawPace() {
+  const svg = $('#paceSvg');
+  if (!svg) return;
+  const lo = Math.min(S.markA, S.markB); const hi = Math.max(S.markA, S.markB);
+  const e = tweenEase();
+  const pts = S.pace || paceOf(e);
+  const curve = S.pace || paceOf(e, 41);
+  const line = curve.map((v, i) => `${paceX(i / (curve.length - 1)).toFixed(1)},${paceY(v).toFixed(1)}`).join(' ');
+  const n = Math.max(1, hi - lo);
+  const at = typeof e === 'function' ? e : EASINGS[e];
+  const ticks = Array.from({ length: n + 1 }, (_, i) => `<line x1="${paceX(at(i / n)).toFixed(1)}" x2="${paceX(at(i / n)).toFixed(1)}" y1="112" y2="124" class="tick"/>`).join('');
+  svg.innerHTML = `<line x1="${PACE.x0}" x2="${PACE.x1}" y1="${paceY(1)}" y2="${paceY(1)}" class="avg"/><polygon points="${PACE.x0},${PACE.y0} ${line} ${PACE.x1},${PACE.y0}" class="area"/><polyline points="${line}" class="curve"/>${ticks}
+    <text x="${PACE.x0 + 14}" y="12">Nhanh ↑</text><text x="${PACE.x0 + 14}" y="${PACE.y0 - 3}">Chậm ↓</text><text x="${PACE.x0}" y="137">A · khung ${lo}</text><text x="${PACE.x1}" y="137" text-anchor="end">B · khung ${hi}</text>
+    ${pts.map((v, i) => `<circle cx="${paceX(i / (pts.length - 1))}" cy="${paceY(v)}" r="7"/>`).join('')}`;
+}
+function buildPaceUi() {
+  const svg = $('#paceSvg');
+  let drag = -1;
+  const pos = (e) => { const r = svg.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * 300, ((e.clientY - r.top) / r.height) * 140]; };
+  const move = (e) => {
+    S.pace[drag] = Math.min(PACE.max, Math.max(0.05, ((PACE.y0 - pos(e)[1]) / PACE.h) * PACE.max));
+    updateArcPreview();
+  };
+  svg.addEventListener('pointerdown', (e) => {
+    S.pace = S.pace || paceOf($('#twEase').value).map((v) => Math.min(PACE.max, Math.max(0.05, v)));
+    $('#twEase').value = 'custom';
+    const t = (pos(e)[0] - PACE.x0) / (PACE.x1 - PACE.x0);
+    e.preventDefault();
+    drag = Math.min(S.pace.length - 1, Math.max(0, Math.round(t * (S.pace.length - 1)))); // chạm cột nào thì kéo chấm cột đó
+    svg.setPointerCapture(e.pointerId);
+    move(e);
+  });
+  svg.addEventListener('pointermove', (e) => { if (drag >= 0) move(e); });
+  for (const ev of ['pointerup', 'pointercancel']) svg.addEventListener(ev, () => { drag = -1; });
+  $('#twEase').insertAdjacentHTML('beforeend', '<option value="custom">Tự kéo (đồ thị nhịp)</option>');
+  $('#btnRepace').onclick = doRepace;
 }
 function retimeTo(name) {
   const spec = MOVE_FRAME_SPECS[name];
@@ -993,12 +1121,15 @@ function syncVideo(clip, f) {
 let down = null;
 // Chấm kéo cung: bắt ở pha capture để OrbitControls / gizmo không nhận cùng cú chạm; kéo trên mặt phẳng song song màn hình
 let arcDrag = null;
-function aimRay(e) {
-  const r = canvas.getBoundingClientRect();
-  raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+function aimRay(e, pane) {
+  const r = pane.el.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), pane.camera);
 }
+function bindPane(pane) {
+const { el: canvas, camera, tc } = pane; // khung nhìn này
+for (const b of $$('[data-view]', canvas)) { b.addEventListener('pointerdown', (e) => e.stopPropagation()); b.onclick = () => setView(pane, b.dataset.view); }
 canvas.addEventListener('pointerdown', (e) => {
-  if (!arcHandle.visible || arcDrag) return;
+  if (!arcHandle.visible || arcDrag || e.target.closest('button')) return;
   const r = canvas.getBoundingClientRect();
   const p = arcHandle.position.clone().project(camera);
   if (Math.hypot(r.left + ((p.x + 1) / 2) * r.width - e.clientX, r.top + ((1 - p.y) / 2) * r.height - e.clientY) > (e.pointerType === 'mouse' ? 16 : 30)) return;
@@ -1010,7 +1141,7 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointermove', (e) => {
   if (arcDrag?.id !== e.pointerId) return;
   e.stopImmediatePropagation();
-  aimRay(e);
+  aimRay(e, pane);
   const hit = raycaster.ray.intersectPlane(arcDrag.plane, new V3());
   if (hit) dragArcTo(hit);
 }, true);
@@ -1026,7 +1157,7 @@ canvas.addEventListener('pointerup', (e) => {
   const quick = performance.now() - down.t < 400;
   down = null;
   if (moved > 6 || !quick || tc.axis || S.dragging || performance.now() - S.lastDragEnd < 200) return;
-  aimRay(e);
+  aimRay(e, pane);
   if (e.altKey || S.xray) { // xuyên lớp: chỉ dò hình cầu khớp, bỏ qua lưới / vũ khí / ống xương
     const j = overlay?.pickJoint(raycaster);
     if (j) selectBone(j);
@@ -1048,6 +1179,8 @@ canvas.addEventListener('pointerup', (e) => {
   select(null);
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+panes.forEach(bindPane);
 
 // ---------------- nạp mô hình / dữ liệu ----------------
 const gltfLoader = new GLTFLoader();
@@ -1055,7 +1188,7 @@ function setupModel(gltf) {
   if (S.model) scene.remove(S.model);
   if (overlay) { scene.remove(overlay.lines); scene.remove(overlay.segGroup); }
   onion?.ghosts.forEach((g) => scene.remove(g.root));
-  tc.detach();
+  eachTc((tc) => tc.detach());
   const model = gltf.scene;
   model.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
   scene.add(model);
@@ -1088,6 +1221,7 @@ async function init() {
   buildBodySvg(); buildSliders(); buildVgSliders(); buildVfx(); buildHand(); buildArcUi(); buildFloorUi(); setCellW(S.cellW);
   fillSelect($('#kfEase'), EASING_OPTIONS.map((o) => [o.id, o.label]));
   for (const id of ['#twEase', '#brEase']) { fillSelect($(id), EASING_OPTIONS.map((o) => [o.id, o.label])); $(id).value = 'easeInOut'; }
+  buildPaceUi(); setSplit(S.split);
   S.userDoc = { version: 1, fps: 24, rig: 'Nguoi_rig', clips: [] };
   S.baseDoc = { version: 1, fps: 30, rig: 'Nguoi_rig', clips: [] };
   try {
@@ -1231,7 +1365,7 @@ function enterPlay() {
   S.mode = 'play';
   document.activeElement?.blur?.();
   document.body.classList.replace('mode-edit', 'mode-play');
-  tc.detach();
+  eachTc((tc) => tc.detach());
   hideArc();
   S.altDown = false; S.xrayLatch = false; setXray();
   S.savedCam = { p: camera.position.clone(), t: orbit.target.clone() };
@@ -1257,7 +1391,7 @@ function leavePlay() {
   trail.enabled = false; trail.clear();
   S.model.position.set(0, 0, 0); S.model.rotation.set(0, 0, 0);
   camera.position.copy(S.savedCam.p); orbit.target.copy(S.savedCam.t);
-  orbit.enabled = true;
+  for (const p of panes) p.orbit.enabled = true;
   syncBones();
   onion?.setEnabled($('#onionOn').checked);
   applyFrame();
@@ -1283,8 +1417,9 @@ function loop(now) {
     if (S.playing) {
       const c = curClip();
       S.frameF += dt * (c.fps || 24) * S.playSpeed;
-      if (S.frameF >= c.totalFrames - 1) {
-        if (S.loop) S.frameF %= Math.max(1, c.totalFrames - 1); else { S.frameF = c.totalFrames - 1; S.playing = false; syncPlayBtn(); }
+      const [lo, hi] = playSpan();
+      if (S.frameF >= hi) {
+        if (S.loop || S.playAB) S.frameF = lo + ((S.frameF - lo) % Math.max(1, hi - lo)); else { S.frameF = hi; S.playing = false; syncPlayBtn(); }
       }
       S.frame = Math.round(S.frameF);
       applyFrame();
@@ -1307,8 +1442,8 @@ function loop(now) {
       orbit.target.x += d; camera.position.x += d;
     }
   }
-  orbit.update();
-  renderer.render(scene, camera);
+  for (const p of panes) p.orbit.update();
+  renderPanes();
   requestAnimationFrame(loop);
 }
 
@@ -1454,8 +1589,7 @@ function bindUi() {
     updateArcPreview();
   }));
   // góc nhìn
-  const views = { front: [0, 1.1, 4.2], side: [-4.2, 1.15, 0], three: [-2.8, 1.45, 2.8] };
-  $$('[data-view]').forEach((b) => b.addEventListener('click', () => { camera.position.set(...views[b.dataset.view]); orbit.target.set(0, 0.95, 0); orbit.update(); }));
+  $('#btnSplit').onclick = () => setSplit(!S.split);
   $('#gizmoMode').onclick = () => setGizmoMode(S.gizmoMode === 'translate' ? 'rotate' : 'translate');
   $('#btnWholeBody').onclick = () => setWholeBody(!(S.wholeBody && S.sel?.type === 'body'));
   $('#btnWholeBody2').onclick = () => setWholeBody(!(S.wholeBody && S.sel?.type === 'body'));
@@ -1489,13 +1623,22 @@ function bindUi() {
 
   // timeline
   $('#clipSel').onchange = (e) => selectClip(e.target.value);
-  $('#btnPlay').onclick = togglePlay;
+  $('#btnPlay').onclick = () => togglePlay(false);
+  $('#btnPlayAB').onclick = () => togglePlay(true);
+  $('#btnPrevF').onclick = () => gotoFrame(S.frame - 1);
+  $('#btnNextF').onclick = () => gotoFrame(S.frame + 1);
+  $('#btnOnion').onclick = () => $('#onionOn').click();
+  $('#btnPace').onclick = () => {
+    document.body.classList.remove('panel-closed'); setTimeout(resize, 0);
+    $('#ptabs [data-tab="tween"]').click();
+    $('#paceSvg').scrollIntoView({ block: 'center' });
+  };
   $('#btnLoop').onclick = () => { S.loop = !S.loop; $('#btnLoop').classList.toggle('on', S.loop); };
   $('#playSpeed').onchange = (e) => { S.playSpeed = +e.target.value; };
-  let shiftDown = false;
-  $('#tlRange').addEventListener('pointerdown', (e) => { shiftDown = e.shiftKey; });
-  $('#tlRange').addEventListener('input', (e) => { gotoFrame(+e.target.value); if (shiftDown) setMark('B'); });
-  $('#tlRange').addEventListener('pointerup', () => { shiftDown = false; });
+  $('#frameStrip').addEventListener('pointermove', (e) => { // giữ chuột kéo ngang = tua; cảm ứng thì để dành cho cuộn dãy
+    const b = e.buttons === 1 && e.pointerType !== 'touch' && e.target.closest('.fcell');
+    if (b && +b.dataset.f !== S.frame) gotoFrame(+b.dataset.f);
+  });
   $('#frameStrip').addEventListener('click', (e) => {
     const b = e.target.closest('.fcell');
     if (!b) return;
@@ -1504,7 +1647,6 @@ function bindUi() {
   });
   $('#fzMinus').onclick = () => setCellW(S.cellW - 4);
   $('#fzPlus').onclick = () => setCellW(S.cellW + 4);
-  $('#tlKeys').addEventListener('click', (e) => { const f = e.target.dataset?.f; if (f !== undefined) gotoFrame(+f); });
   $('#btnAddKf').onclick = () => { commitEdit(); toast(`Đã đặt keyframe ở khung ${S.frame}`); };
   $('#btnDelKf').onclick = () => {
     const c = ownClip();
@@ -1847,7 +1989,7 @@ function bindUi() {
   vid.addEventListener('loadedmetadata', () => { $('#vgStart').value = 0; $('#vgEnd').value = Math.round(vid.duration * (vgNum('#vgFps', 24) || 24)); applyFrame(); });
   $('#vgOffset').onchange = (e) => { ownClip().videoFrameOffset = Math.round(+e.target.value) || 0; pushHistory(); applyFrame(); };
   vid.addEventListener('loadeddata', () => applyFrame());
-  $('#onionOn').onchange = (e) => { onion.setEnabled(e.target.checked); applyFrame(); };
+  $('#onionOn').onchange = (e) => { onion.setEnabled(e.target.checked); $('#btnOnion').classList.toggle('on', e.target.checked); applyFrame(); };
 
   // chơi thử
   $$('#wpBtns button').forEach((b) => b.addEventListener('click', () => pt.setWeapon(b.dataset.w)));
@@ -1900,4 +2042,4 @@ function bindUi() {
 
 bindUi();
 init();
-window.studio = { S, scene, camera, THREE };
+window.studio = { S, scene, camera, panes, THREE, curClip, get rig() { return rig; } };
