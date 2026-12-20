@@ -311,7 +311,9 @@
     </div>
 
     <div class="tabpane" id="tab-tween">
-      <h4>Tween giữa mốc A ↔ B</h4>
+      <h4>Tween qua các mốc</h4>
+      <label class="row">Các mốc (khung) <input type="text" id="twMarks" inputmode="text" placeholder="0-10-28-41" aria-describedby="twMarksHint"></label>
+      <p class="hint" id="twMarksHint">Gõ mọi khung bạn đã chỉnh dáng, ví dụ <b>0-10-28-41</b>. Dáng ở các khung đó được giữ nguyên, phần giữa được nối liền một mạch, không khựng ở mốc.</p>
       <div class="btnrow">
         <button data-act="markA">Đặt mốc A</button><button data-act="markB">Đặt mốc B</button>
       </div>
@@ -327,12 +329,13 @@
       <button id="btnRepace" title="Giữ mọi dáng đang có giữa A và B, chỉ dời nhanh / chậm">⏱ Chỉ đổi nhịp A ↔ B (giữ nguyên dáng)</button>
       <label class="row">Đường cung <select id="arcMode"></select></label>
       <div id="arcSliders"></div>
+      <label class="chk"><input type="checkbox" id="keepStrike" checked> Giữ cú chém đang có (khi không mốc nào nằm trong pha ra đòn)</label>
       <label class="chk"><input type="checkbox" id="arcR" checked> Cánh tay phải &amp; vai</label>
       <label class="chk"><input type="checkbox" id="arcL"> Cánh tay trái &amp; vai</label>
       <label class="chk"><input type="checkbox" id="arcW" checked> Vũ khí</label>
       <label class="chk"><input type="checkbox" id="arcRest" checked> Các khớp còn lại (nội suy)</label>
       <button id="btnTween" class="primary">✨ Tween giữa A ↔ B</button>
-      <p class="hint">Kéo <b>chấm vàng</b> trên khung nhìn để tự chỉnh hướng và độ cong; xoay góc nhìn rồi kéo tiếp để cong theo chiều sâu. Đường vàng = cổ tay, xanh cyan = mũi kiếm.</p>
+      <p class="hint">Kéo <b>chấm vàng</b> trên khung nhìn để tự chỉnh hướng và độ cong; xoay góc nhìn rồi kéo tiếp để cong theo chiều sâu. Đường vàng = cổ tay, xanh cyan = mũi kiếm. Có nhiều mốc thì cung cong riêng ở từng đoạn; khuỷu không bị kéo duỗi thẳng nên cung quá rộng sẽ tự ngắn lại.</p>
 
       <h4>Số khung theo tài liệu (60Hz)</h4>
       <div class="btnrow"><select id="specSel"></select></div>

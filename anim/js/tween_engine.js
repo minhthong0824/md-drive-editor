@@ -1,7 +1,8 @@
 // Nội suy / tween / rút gọn clip anim_clip_v1. Toán trên mảng thuần; riêng tween vòng cung cần three + NguoiRigController.
 import * as THREE from 'three';
 import { cloneClip, clonePose, createEmptyPose, upsertKeyframe } from './clip_schema.js';
-import { solveTwoBoneIK, solveWeaponLockedHands, captureWeaponHandLock } from './ik_solver.js';
+import { solveWeaponLockedHands, captureWeaponHandLock } from './ik_solver.js';
+import { poseSpline } from './spline.js';
 
 const OVERSHOOT_C = 1.2; // nảy nhẹ (easeOutBack chuẩn dùng 1.70158)
 export const EASINGS = {
@@ -177,7 +178,7 @@ export function repaceFrames(clip, frameA, frameB, easing) {
 
 // ---------- tween vòng cung (cổ tay / vũ khí đi theo cung sin giữa hai khung) ----------
 export const ARC_OPTIONS = [
-  { id: 'straight', label: 'Thẳng (Slerp trực tiếp)' },
+  { id: 'straight', label: 'Tự nhiên (xoay theo khớp, nên dùng)' },
   { id: 'arcUp', label: 'Vòng trên (Chém bổ từ trên)' },
   { id: 'arcOut', label: 'Vòng ngoài / ngang (Quạt rộng)' },
   { id: 'arcDown', label: 'Vòng dưới (Hất từ dưới lên)' },
@@ -186,8 +187,10 @@ export const ARC_OPTIONS = [
 ];
 const ARC_DEFAULTS = {
   count: 3, easing: 'easeInOut', arcMode: 'straight', arcHeight: 0.35, arcDir: [0, 1, 0],
-  affectRightArm: true, affectLeftArm: false, affectWeapon: true, weaponLocks: null, weaponLength: 1.17,
+  affectRightArm: true, affectLeftArm: false, affectWeapon: true, weaponLocks: null, weaponLength: 1.17, marks: [], keepStrike: true,
 };
+const ARC_BEND = THREE.MathUtils.degToRad(60); // cung được gập thêm khuỷu nhiều nhất chừng này
+const STRIKE_LOST = 0.6; // m: mũi vũ khí lệch hơn mức này giữa pha ra đòn = tween làm mất cú chém
 const SHOULDER_ARC_DEG = 8; // vai nhún theo cung, tối đa ở giữa cung khi arcHeight = 0.35 m
 
 function handPositions(rig, pose) {
@@ -225,13 +228,32 @@ function secondGrip(rig, poseA, poseB, o, slide = 0.04) {
   if (!o.weaponLocks?.[side] && !(near(a) && near(b) && a.posInWeapon.distanceTo(b.posInWeapon) < slide)) return null;
   return { side, a, b };
 }
+/**
+ * Đưa cổ tay tới target chỉ bằng góc gập khuỷu + hướng bắp tay: phía khuỷu, độ lật cẳng tay và cổ tay giữ như dáng đang có nên không lật, không nhảy.
+ * range(góc gập đang có) → [ít nhất, nhiều nhất] (rad, 0 = duỗi thẳng); đích đòi quá khoảng này thì tay dừng ở đó.
+ */
+function reachArm(rig, s, target, range) {
+  const [up, fa, hd] = ['upper_arm', 'forearm', 'hand'].map((b) => `${b}.${s}`);
+  const at = (b) => rig.getBoneWorldPosition(b);
+  const A = at(up);
+  const u = at(fa).sub(A);
+  const l = at(hd).sub(at(fa));
+  const bend = u.angleTo(l); // 0 = duỗi thẳng
+  const cos = (target.distanceToSquared(A) - u.lengthSq() - l.lengthSq()) / (2 * u.length() * l.length());
+  const want = THREE.MathUtils.clamp(Math.acos(THREE.MathUtils.clamp(cos, -1, 1)), ...range(bend));
+  rig.setBoneDeltaQuat(fa, rig.getBoneDeltaQuat(fa).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), want - bend)), true);
+  rig.applyWorldDeltaToBone(up, new THREE.Quaternion().setFromUnitVectors(at(hd).sub(A).normalize(), target.clone().sub(A).normalize()), true);
+}
 /** Đưa tay thứ hai về đúng chỗ nắm trên vũ khí tại tiến độ t. */
 function followSecond(rig, weapon, grip, t) {
   if (!grip || !weapon) return;
   const W = rig.computeWeaponWorldTransform(weapon);
-  solveWeaponLockedHands(rig, W.position, W.quaternion, { [grip.side]: {
-    side: grip.side, posInWeapon: grip.a.posInWeapon.clone().lerp(grip.b.posInWeapon, t), rotInWeapon: grip.a.rotInWeapon.clone().slerp(grip.b.rotInWeapon, t),
-  } });
+  const hand = rig.bones[`hand.${grip.side}`];
+  reachArm(rig, grip.side, grip.a.posInWeapon.clone().lerp(grip.b.posInWeapon, t).applyQuaternion(W.quaternion).add(W.position), () => [0, THREE.MathUtils.degToRad(145)]);
+  // đặt thẳng hướng bàn tay (không qua _pronate): dáng nền đã gần đúng, dồn độ lật sang cẳng tay ở đây sẽ làm tay nhảy ngay khung đầu
+  const want = W.quaternion.multiply(grip.a.rotInWeapon.clone().slerp(grip.b.rotInWeapon, t));
+  hand.quaternion.copy(hand.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(want));
+  rig.modelRoot.updateMatrixWorld(true);
 }
 
 /** Pose đã applyPose lên rig; đẩy tay/vũ khí lệch theo cung tại tiến độ t. Trả weapon state (có thể đã dịch). Vũ khí gắn tay thì tự đi theo tay. */
@@ -244,23 +266,19 @@ function applyArc(rig, pose, t, ctx, o) {
   const off = arcDirection(rig, o, lead, ctx.hB[lead].clone().sub(ctx.hA[lead])).multiplyScalar(k * o.arcHeight);
   const locked = o.weaponLocks && o.affectWeapon && weapon && !heldBy(weapon);
   const W = locked ? rig.computeWeaponWorldTransform(weapon) : null;
-  const targets = Object.fromEntries(sides.map((s) => [s, {
-    pos: rig.getBoneWorldPosition(`hand.${s}`).add(off), quat: rig.getBoneWorldQuaternion(`hand.${s}`),
-  }]));
+  const targets = Object.fromEntries(sides.map((s) => [s, rig.getBoneWorldPosition(`hand.${s}`).add(off)]));
   // vai nhún nhẹ về phía cung (trước khi giải IK để tay bù lại)
   const shAng = THREE.MathUtils.degToRad(SHOULDER_ARC_DEG) * k * Math.min(1, Math.abs(o.arcHeight) / 0.35);
   for (const s of locked ? ['R', 'L'].filter((x) => o.weaponLocks[x]) : sides) {
     const arm = rig.getBoneWorldPosition(`hand.${s}`).sub(rig.getBoneWorldPosition(`shoulder.${s}`));
     const axis = arm.cross(off);
-    if (axis.lengthSq() > 1e-12) rig.applyWorldDeltaToBone(`shoulder.${s}`, new THREE.Quaternion().setFromAxisAngle(axis.normalize(), shAng));
+    if (axis.lengthSq() > 1e-12) rig.applyWorldDeltaToBone(`shoulder.${s}`, new THREE.Quaternion().setFromAxisAngle(axis.normalize(), shAng), true);
   }
   if (locked) {
     solveWeaponLockedHands(rig, W.position.add(off), W.quaternion, o.weaponLocks);
   } else {
-    for (const s of sides) {
-      rig.setBoneWorldQuaternion(`hand.${s}`, targets[s].quat);
-      solveTwoBoneIK(rig, `arm.${s}`, targets[s].pos, { keepEndWorldQuat: true });
-    }
+    // tay gần duỗi thì dời cổ tay vài cm đã đòi gập khuỷu mấy chục độ: cho đổi dần theo độ mạnh của cung
+    for (const s of sides) reachArm(rig, s, targets[s], (bend) => [bend * (1 - 0.3 * k), bend + ARC_BEND * k]);
   }
   if (weapon?.attach === 'free' && o.affectWeapon) {
     rig.modelRoot.updateWorldMatrix(true, false);
@@ -271,63 +289,114 @@ function applyArc(rig, pose, t, ctx, o) {
   return weapon;
 }
 
+const tipOf = (rig, weapon, length) => {
+  const W = rig.computeWeaponWorldTransform(weapon);
+  return new THREE.Vector3(0, length, 0).applyQuaternion(W.quaternion).add(W.position);
+};
+
+/** Dáng mốc của lần tween: A, các mốc giữa hợp lệ, B. */
+const markKeys = (clip, a, b, marks) => [...new Set([a, ...marks.filter((f) => f > a && f < b), b])].sort((x, y) => x - y)
+  .map((frame) => ({ frame, pose: sampleClipPose(clip, frame) }));
+
 /**
- * Như generateTweenFrames nhưng tay (và vũ khí) đi theo cung `arcMode`, lệch tối đa arcHeight (m) ở giữa.
- * options: { count, easing, arcMode, arcHeight, arcDir, affectRightArm, affectLeftArm, affectWeapon, weaponLocks: { R, L } }.
- * easing là tên hoặc hàm (paceEase). Thiếu rigCtrl => tween thẳng. Cầm hai tay thì tay thứ hai được giải lại ở từng khung để nằm trên cán. Dáng rig được trả lại như trước khi gọi. Sửa trực tiếp clip, trả clip.
+ * Ba dáng giữ lại từ clip đang có để tween thưa mốc không làm mất cú chém (kiếm đi đường ngắn nhất, không vung ra trước):
+ * 2 khung trước pha ra đòn, giữa pha, 2 khung sau pha. Kiếm một tay: tay kia vẫn đi theo mốc. [] nếu đã có mốc ở đó, đang dùng đường cung, hoặc cú chém không mất.
+ */
+export function strikeKeys(clip, frameA, frameB, options, rig) {
+  const o = { ...ARC_DEFAULTS, ...options };
+  const l = clip.landmarks;
+  if (!o.keepStrike || !l || !rig || o.arcMode !== 'straight') return [];
+  const keys = markKeys(clip, frameA, frameB, o.marks);
+  const [a, b] = [l.activeStart - 2, l.activeEnd + 2];
+  const i = keys.findIndex((k) => k.frame >= a);
+  if (i < 1 || keys[i].frame <= b) return [];
+  const curve = poseSpline(keys);
+  const mid = Math.round((l.activeStart + l.activeEnd) / 2);
+  const old = sampleClipPose(clip, mid);
+  const held = heldBy(old.weapon);
+  if (!held) return [];
+  const saved = rig.extractPose();
+  const [p, q] = [old, curve(mid)].map((pose) => { rig.applyPose({ ...pose, rootPos: old.rootPos }); return tipOf(rig, old.weapon, o.weaponLength); });
+  rig.applyPose(saved);
+  if (p.distanceTo(q) < STRIKE_LOST) return [];
+  const free = clip.weapon === 'kiem' ? new RegExp(`^(?:shoulder|upper_arm|forearm|hand|thumb|index|middle|ring|pinky)[.](?:\\d+[.])?${held === 'R' ? 'L' : 'R'}`) : null;
+  return [a, mid, b].map((frame) => {
+    const pose = sampleClipPose(clip, frame);
+    const along = curve(frame).bones;
+    for (const n of Object.keys(along)) if (free?.test(n)) pose.bones[n] = along[n];
+    return { frame, pose };
+  });
+}
+const tweenKeys = (clip, a, b, o, rig) => [...markKeys(clip, a, b, o.marks), ...strikeKeys(clip, a, b, o, rig)].sort((x, y) => x.frame - y.frame);
+
+/**
+ * Đường đi của lần tween qua keys (tweenKeys): hàm (khung) → pose hoàn chỉnh, đã áp lên rig.
+ * Khớp đi theo poseSpline; cung `arcMode` cộng thêm ở giữa mỗi đoạn và bằng 0 tại mốc; easing tính riêng từng đoạn (linear = liền mạch qua mốc).
+ */
+function tweenPath(clip, keys, o, rig) {
+  const curve = poseSpline(keys);
+  const segs = keys.slice(1).map(({ pose: b }, i) => {
+    const { pose: a } = keys[i];
+    return rig && { hA: handPositions(rig, a), hB: handPositions(rig, b), second: secondGrip(rig, a, b, o, clip.weapon === 'kiem' ? 0.04 : 0.8) };
+  });
+  return (frame) => {
+    let i = 0;
+    while (i < segs.length - 1 && frame >= keys[i + 1].frame) i++;
+    const [a, b] = [keys[i], keys[i + 1]];
+    const t = ease(o.easing, (frame - a.frame) / (b.frame - a.frame));
+    const pose = curve(a.frame + (b.frame - a.frame) * t);
+    const { weapon } = blendPoses({ weapon: a.pose.weapon }, { weapon: b.pose.weapon }, t);
+    if (weapon) pose.weapon = weapon;
+    if (!rig) return pose;
+    rig.applyPose(pose);
+    return rig.extractPose(applyArc(rig, pose, t, segs[i], o));
+  };
+}
+
+/**
+ * Tween A → B, đi qua các mốc giữa options.marks. Sửa trực tiếp clip, trả clip; dáng rig được trả lại như trước khi gọi.
+ * options: { count, easing, marks, arcMode, arcHeight, arcDir, affectRightArm, affectLeftArm, affectWeapon, weaponLocks: { R, L } }; easing là tên hoặc hàm (paceEase).
+ * Cầm hai tay thì tay thứ hai được giải lại ở từng khung để nằm trên cán. Thiếu rigCtrl => chỉ có đường cong khớp.
  */
 export function generateArcTweenFrames(clip, frameA, frameB, options = {}, rigCtrl = null) {
   const o = { ...ARC_DEFAULTS, ...options };
   if (frameB < frameA) [frameA, frameB] = [frameB, frameA];
-  generateTweenFrames(clip, frameA, frameB, o.count, o.easing);
-  if (!rigCtrl) return clip;
-  const saved = rigCtrl.extractPose();
+  const src = cloneClip(clip);
+  const keys = tweenKeys(src, frameA, frameB, o, rigCtrl);
+  generateTweenFrames(clip, frameA, frameB, o.count, o.easing); // xóa khung cũ, rải khung mới
+  for (const k of keys.slice(1, -1)) upsertKeyframe(clip, k.pose, k.frame, 'linear');
+  const saved = rigCtrl?.extractPose();
   try {
-    const poseA = sampleClipPose(clip, frameA);
-    const poseB = sampleClipPose(clip, frameB);
-    const ctx = { hA: handPositions(rigCtrl, poseA), hB: handPositions(rigCtrl, poseB), second: secondGrip(rigCtrl, poseA, poseB, o, clip.weapon === 'kiem' ? 0.04 : 0.8) };
-    if (o.arcMode === 'straight' && !ctx.second) return clip;
-    const span = frameB - frameA;
-    for (const kf of clip.keyframes) {
-      if (kf.frame <= frameA || kf.frame >= frameB) continue;
-      const pose = poseOf(kf);
-      rigCtrl.applyPose(pose);
-      const weapon = applyArc(rigCtrl, pose, ease(o.easing, (kf.frame - frameA) / span), ctx, o);
-      const out = rigCtrl.extractPose(weapon);
-      kf.rootPos = out.rootPos;
-      kf.bones = out.bones;
-      if (weapon) kf.weapon = weapon;
-    }
+    const at = tweenPath(src, keys, o, rigCtrl);
+    for (const kf of clip.keyframes) if (kf.frame > frameA && kf.frame < frameB && !keys.some((k) => k.frame === kf.frame)) Object.assign(kf, at(kf.frame));
   } finally {
-    rigCtrl.applyPose(saved);
+    rigCtrl?.applyPose(saved);
   }
   return clip;
 }
 
-/** Đường cung xem trước (world): { hand: [[x,y,z]...], weaponTip: [...] } với steps+1 điểm; mid = giữa đường thẳng, handle = đỉnh cung (chấm kéo). Rig giữ nguyên dáng. */
-export function computeArcPreviewPoints(poseA, poseB, options = {}, rigCtrl = null, steps = 16) {
+/** Đường cung xem trước (world): { hand: [[x,y,z]...], weaponTip: [...] } với steps+1 điểm; mid = giữa đoạn chứa khung chính giữa khi không cong, handle = đỉnh cung (chấm kéo). Rig giữ nguyên dáng. */
+export function computeArcPreviewPoints(clip, frameA, frameB, options = {}, rigCtrl = null, steps = 16) {
   const o = { ...ARC_DEFAULTS, ...options };
   const res = { hand: [], weaponTip: [], mid: null, handle: null };
   const lead = o.affectLeftArm && !o.affectRightArm ? 'L' : 'R';
   if (!rigCtrl) return res;
   const saved = rigCtrl.extractPose();
   try {
-    const ctx = { hA: handPositions(rigCtrl, poseA), hB: handPositions(rigCtrl, poseB), second: secondGrip(rigCtrl, poseA, poseB, o) };
+    const keys = tweenKeys(clip, frameA, frameB, o, rigCtrl);
+    const at = tweenPath(clip, keys, o, rigCtrl);
     const n = Math.max(1, Math.round(steps));
     for (let i = 0; i <= n; i++) {
-      const t = ease(o.easing, i / n);
-      const pose = blendPoses(poseA, poseB, t);
-      rigCtrl.applyPose(pose);
-      const weapon = applyArc(rigCtrl, pose, t, ctx, o);
+      const pose = at(frameA + ((frameB - frameA) * i) / n);
       res.hand.push(rigCtrl.getBoneWorldPosition(`hand.${lead}`).toArray());
-      if (weapon) {
-        const W = rigCtrl.computeWeaponWorldTransform(weapon);
-        res.weaponTip.push(new THREE.Vector3(0, o.weaponLength, 0).applyQuaternion(W.quaternion).add(W.position).toArray());
-      }
+      if (pose.weapon) res.weaponTip.push(tipOf(rigCtrl, pose.weapon, o.weaponLength).toArray());
     }
-    const mid = handPositions(rigCtrl, blendPoses(poseA, poseB, 0.5))[lead];
+    const i = Math.max(1, keys.findIndex((k) => k.frame > (frameA + frameB) / 2));
+    const [a, b] = [keys[i - 1].frame, keys[i].frame];
+    const flat = tweenPath(clip, keys, { ...o, arcMode: 'straight', easing: 'linear' }, rigCtrl);
+    const [hA, hB, mid] = [a, b, (a + b) / 2].map((f) => { flat(f); return rigCtrl.getBoneWorldPosition(`hand.${lead}`); });
     res.mid = mid.toArray();
-    if (o.arcMode !== 'straight') mid.add(arcDirection(rigCtrl, o, lead, ctx.hB[lead].clone().sub(ctx.hA[lead])).multiplyScalar(o.arcHeight));
+    if (o.arcMode !== 'straight') mid.add(arcDirection(rigCtrl, o, lead, hB.sub(hA)).multiplyScalar(o.arcHeight));
     res.handle = mid.toArray();
   } finally {
     rigCtrl.applyPose(saved);

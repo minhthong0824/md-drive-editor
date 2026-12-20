@@ -178,6 +178,7 @@ body.mode-play #vpBar2, body.mode-play #vpBadges { display: none; }
 .fcell em { position: absolute; top: 0; font: 700 10px/12px system-ui; font-style: normal; padding: 0 3px; border-radius: 4px; color: #08111d; }
 .fcell em.a { left: 1px; background: #34d399; }
 .fcell em.b { right: 1px; background: #a78bfa; }
+.fcell em.m { left: 50%; transform: translateX(-50%); background: #fbbf24; }
 .fcell.cur { border-color: #fff; background: color-mix(in srgb, var(--pc, #475569) 55%, #fff 15%); outline: 1px solid #fff; z-index: 1; }
 #fzMinus, #fzPlus { min-width: 32px; padding: 0 6px; }
 .badge.bad { background: #b91c1c; border-color: #fca5a5; color: #fff; }

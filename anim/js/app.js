@@ -13,7 +13,7 @@ import {
   movePelvisWithLegIK, dragSpineBoneIK, syncWeaponAndSecondaryHandFromDriver, computeWeaponFromLockedHand, checkFloorContacts, groundLimbToFloor, clampTargetAboveFloor,
 } from './ik_solver.js';
 import {
-  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, repaceFrames, paceEase, paceOf, EASINGS,
+  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, strikeKeys, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, repaceFrames, paceEase, paceOf, EASINGS,
 } from './tween_engine.js';
 import {
   createWeapons, createCharacterMaterials, VFX_SYSTEMS, SkeletonOverlay, SlashTrail, OnionSkinManager, pickBoneFromMesh,
@@ -37,7 +37,7 @@ const S = {
   mode: 'edit', matMode: 'parts16', vfxSys: 'none', vfxLevel: 3, history: new HistoryStack(200),
   videos: [], ghostOn: false, model: null,
   touchMode: 'ik', axis: 'xyz', xray: false, altDown: false, xrayLatch: false, hideBones: false, limbBone: {},
-  weaponLocks: { R: null, L: null }, manualUnlocked: {}, markA: 0, markB: 1, hand: { side: 'R', preset: null },
+  weaponLocks: { R: null, L: null }, manualUnlocked: {}, markA: 0, markB: 1, marks: [], hand: { side: 'R', preset: null },
   lockLower: true, arcDir: [0, 1, 0], pace: null, split: localStorage.getItem('animSplit') !== '0',
 };
 const IK_NAMES = { 'arm.R': 'tay phải', 'arm.L': 'tay trái', 'leg.R': 'chân phải', 'leg.L': 'chân trái' };
@@ -255,7 +255,7 @@ function selectClip(name, keepFrame = false) {
   const v = c.sourceVideo || S.userDoc.sourceVideo;
   if (v) { const b = v.split(/[\\/]/).pop(); if (S.videos.some((x) => x.name === b)) { $('#vgSel').value = b; setVideo(b); } }
   $('#vgOffset').value = c.videoFrameOffset || 0;
-  S.markA = 0; S.markB = Math.max(1, c.totalFrames - 1);
+  S.markA = 0; S.markB = Math.max(1, c.totalFrames - 1); S.marks = [];
   syncMarkInputs();
   S.weaponLocks = { R: null, L: null }; syncLockUi();
   { const k = specKeyOf(c); if (k) $('#specSel').value = k; }
@@ -879,7 +879,7 @@ function buildStrip(c) {
   let h = '';
   for (let f = 0; f < c.totalFrames; f++) {
     const ph = getAttackPhase(c, f);
-    h += `<button class="fcell${ph ? ` ph-${ph}` : ''}" data-f="${f}">${f === S.markA ? '<em class="a">A</em>' : ''}${f === S.markB ? '<em class="b">B</em>' : ''}<i>${f}</i>${kf.has(f) ? '<s></s>' : ''}</button>`;
+    h += `<button class="fcell${ph ? ` ph-${ph}` : ''}" data-f="${f}">${f === S.markA ? '<em class="a">A</em>' : ''}${f === S.markB ? '<em class="b">B</em>' : ''}${midMarks().includes(f) ? '<em class="m">•</em>' : ''}<i>${f}</i>${kf.has(f) ? '<s></s>' : ''}</button>`;
   }
   $('#frameStrip').innerHTML = h;
   stripCur = null;
@@ -934,7 +934,10 @@ function togglePlay(ab = S.playing && S.playAB) {
 }
 
 // ---------------- tween A ↔ B (đường cung) ----------------
+/** Các mốc giữa còn nằm trong khoảng A–B. */
+const midMarks = () => S.marks.filter((f) => f > Math.min(S.markA, S.markB) && f < Math.max(S.markA, S.markB));
 function syncMarkInputs() {
+  $('#twMarks').value = [S.markA, ...midMarks(), S.markB].sort((a, b) => a - b).join('-');
   $('#twA').value = S.markA; $('#twB').value = S.markB;
   $('#twN').value = Math.max(0, Math.abs(S.markB - S.markA) - 1);
 }
@@ -954,7 +957,7 @@ const arcOptions = (easing = tweenEase()) => ({
   count: S.pace ? Infinity : Math.max(0, Math.round(+$('#twN').value) || 0), easing, arcMode: $('#arcMode').value, // nhịp tự kéo cần đủ mọi khung giữa
   arcHeight: sl.arc ? +sl.arc.el.value : 0.35, arcDir: S.arcDir,
   affectRightArm: $('#arcR').checked, affectLeftArm: $('#arcL').checked, affectWeapon: $('#arcW').checked,
-  weaponLocks: S.weaponLocks.R || S.weaponLocks.L ? S.weaponLocks : null,
+  weaponLocks: S.weaponLocks.R || S.weaponLocks.L ? S.weaponLocks : null, marks: midMarks(), keepStrike: $('#keepStrike').checked,
 });
 /** Số điểm đổi theo khoảng A–B, mà setFromPoints không đổi được cỡ của hình đã có: tạo hình mới. */
 function setPoints(obj, pts) {
@@ -971,7 +974,7 @@ function updateArcPreview() {
   const onTweenTab = $('#tab-tween')?.classList.contains('on');
   if (!rig || !c || S.mode !== 'edit' || S.dirty || !onTweenTab || hi - lo < 1 || hi > c.totalFrames - 1) return hideArc();
   const steps = (hi - lo) * Math.max(1, Math.ceil(24 / (hi - lo)));
-  const r = computeArcPreviewPoints(sampleClipPose(c, lo), sampleClipPose(c, hi), arcOptions(), rig, steps);
+  const r = computeArcPreviewPoints(c, lo, hi, arcOptions(), rig, steps);
   const per = steps / (hi - lo);
   setPoints(arcDots, [r.hand, r.weaponTip].flatMap((l) => l.filter((_, i) => i % per === 0)));
   setPoints(arcLines.hand, r.hand);
@@ -1013,11 +1016,12 @@ function doTween() {
   const lo = Math.min(S.markA, S.markB); const hi = Math.max(S.markA, S.markB);
   if (hi - lo < 2 || hi > c.totalFrames - 1 || lo < 0) return toast('Mốc A, B phải cách nhau ≥ 2 và nằm trong clip', true);
   const before = S.lockLower ? structuredClone(c) : null;
+  const strike = strikeKeys(c, lo, hi, arcOptions(), rig).map((k) => k.frame);
   generateArcTweenFrames(c, lo, hi, arcOptions(), rig);
   if (!$('#arcRest').checked) holdRestAtA(c, lo, hi);
   // shortcut: thân dưới chỉ giữ đúng tại các khung trung gian được tạo; ít khung hơn mặc định thì chân giữa hai khung là nội suy
   if (before) for (const k of c.keyframes) if (k.frame > lo && k.frame < hi) Object.assign(k, rig.mergeLower(k, sampleClipPose(before, k.frame)));
-  refreshTimeline(); pushHistory(); applyFrame(); toast(`Đã Tween f${lo} ↔ f${hi} (1 bước Undo)`);
+  refreshTimeline(); pushHistory(); applyFrame(); toast(`Đã Tween qua mốc ${[lo, ...midMarks(), hi].join('-')} (1 bước Undo)${strike.length ? `. Giữ dáng chém cũ ở khung ${strike.join(', ')}: không muốn thì Undo, bỏ chọn "Giữ cú chém" rồi tween lại` : ''}`);
 }
 /** Giữ mọi dáng đang có giữa A và B, chỉ đổi đoạn nào nhanh / chậm theo đồ thị nhịp. */
 function doRepace() {
@@ -1220,7 +1224,7 @@ async function fetchJson(url) {
 async function init() {
   buildBodySvg(); buildSliders(); buildVgSliders(); buildVfx(); buildHand(); buildArcUi(); buildFloorUi(); setCellW(S.cellW);
   fillSelect($('#kfEase'), EASING_OPTIONS.map((o) => [o.id, o.label]));
-  for (const id of ['#twEase', '#brEase']) { fillSelect($(id), EASING_OPTIONS.map((o) => [o.id, o.label])); $(id).value = 'easeInOut'; }
+  for (const id of ['#twEase', '#brEase']) { fillSelect($(id), EASING_OPTIONS.map((o) => [o.id, id === '#twEase' && o.id === 'linear' ? 'Tự động: liền mạch qua các mốc (nên dùng)' : o.label])); $(id).value = id === '#twEase' ? 'linear' : 'easeInOut'; }
   buildPaceUi(); setSplit(S.split);
   S.userDoc = { version: 1, fps: 24, rig: 'Nguoi_rig', clips: [] };
   S.baseDoc = { version: 1, fps: 30, rig: 'Nguoi_rig', clips: [] };
@@ -1948,7 +1952,14 @@ function bindUi() {
       syncMarkInputs(); refreshTimeline();
     });
   }
-  for (const id of ['#twN', '#twEase', '#arcMode', '#arcR', '#arcL', '#arcW']) $(id).addEventListener('change', updateArcPreview);
+  $('#twMarks').addEventListener('change', (e) => {
+    const mx = Math.max(0, curClip().totalFrames - 1);
+    const fs = [...new Set((e.target.value.match(/\d+/g) || []).map((x) => Math.min(mx, +x)))].sort((a, b) => a - b);
+    if (fs.length < 2) toast('Nhập ít nhất hai khung, ví dụ 0-10-28-41', true);
+    else { S.markA = fs[0]; S.markB = fs[fs.length - 1]; S.marks = fs.slice(1, -1); }
+    syncMarkInputs(); refreshTimeline();
+  });
+  for (const id of ['#twN', '#twEase', '#arcMode', '#arcR', '#arcL', '#arcW', '#keepStrike']) $(id).addEventListener('change', updateArcPreview);
   $('#btnBridge').onclick = () => {
     const from = findClip($('#brFrom').value); const to = findClip($('#brTo').value);
     if (!from || !to) return;
