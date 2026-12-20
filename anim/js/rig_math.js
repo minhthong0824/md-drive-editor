@@ -31,6 +31,17 @@ const handSides = (side) => {
   return out;
 };
 
+// Xương phụ giữ khối cơ ở khớp: [xương phụ, xương chính, phần góc, có nở]. Cùng công thức với xuong_phu.py và HeroJoints.cs.
+const HELPERS = ['L', 'R'].flatMap((s) => [
+  [`shoulder_h.${s}`, `upper_arm.${s}`, 0.5, true], [`elbow_h.${s}`, `forearm.${s}`, 0.5, true], [`hip_h.${s}`, `thigh.${s}`, 0.5, true], [`knee_h.${s}`, `shin.${s}`, 0.5, true],
+  [`forearm_t1.${s}`, `forearm.${s}.001`, 1 / 3, false], [`forearm_t2.${s}`, `forearm.${s}.001`, 2 / 3, false],
+]);
+const HELPER_GROW = 0.7;
+const PRONATE_MAX = D2R(85); // cẳng tay người lật tối đa mỗi phía
+
+/** Thân dưới = hông (spine) + hai chân; từ spine.001 trở lên là thân trên. */
+export const LOWER_BONE_RE = /^(?:spine$|pelvis|thigh|shin|foot|toe)/;
+
 export class NguoiRigController {
   constructor(modelRoot, rigMeta) {
     this.modelRoot = modelRoot;
@@ -61,6 +72,14 @@ export class NguoiRigController {
     // Giữ lại danh sách xương thực sự có trong mô hình (hỗ trợ cả model 70 xương lẫn 40 xương cũ)
     this.boneNames = this.boneNames.filter((n) => !!this.bones[n]);
 
+    this.helpers = [];
+    const byKey = new Map();
+    modelRoot.traverse((o) => { if (o.isBone && !byKey.has(keyOf(o.name))) byKey.set(keyOf(o.name), o); });
+    for (const [h, c, k, grow] of HELPERS) {
+      const o = byKey.get(keyOf(h));
+      if (o && this.bones[c]) this.helpers.push({ o, c, k, grow, rest: o.quaternion.clone() });
+    }
+
     // Dáng lúc nạp = rest (glb xuất ở bind pose).
     this.restLocalQuat = {};
     this.restLocalPos = {};
@@ -81,6 +100,22 @@ export class NguoiRigController {
       this._baseCharQuat.premultiply(o.quaternion);
     }
     this.restCharQuat = this._fkCharQuats(() => ID_Q);
+    // điểm đế bàn chân của lưới (meta ghi theo không gian nhân vật ở dáng nghỉ) -> tọa độ cục bộ của xương
+    modelRoot.updateMatrixWorld(true);
+    this.solePoints = Object.entries(rigMeta?.solePoints || {}).filter(([n]) => this.bones[n])
+      .map(([n, ps]) => [n, ps.map((p) => this.bones[n].worldToLocal(modelRoot.localToWorld(new THREE.Vector3(...p))))]);
+  }
+
+  /** Độ cao world thấp nhất của đế bàn chân bên s ('L' | 'R'); null nếu meta không có điểm đế. */
+  getSoleMinY(s) {
+    let y = null;
+    for (const [n, ps] of this.solePoints) {
+      if (!n.endsWith(s)) continue;
+      const b = this.bones[n];
+      b.updateWorldMatrix(true, false);
+      for (const p of ps) y = Math.min(y ?? Infinity, b.localToWorld(p.clone()).y);
+    }
+    return y;
   }
 
   /** Động học thuận thuần (không đụng xương): charQuat mọi xương với delta(bn) cho trước. */
@@ -104,7 +139,16 @@ export class NguoiRigController {
     return q.premultiply(this._baseCharQuat);
   }
 
+  _driveHelpers() {
+    for (const { o, c, k, grow, rest } of this.helpers) {
+      const d = this.getBoneDeltaQuat(c);
+      o.quaternion.copy(rest).multiply(new THREE.Quaternion().slerp(d, k));
+      if (grow) o.scale.setScalar(1 + HELPER_GROW * (1 / Math.cos(d.angleTo(ID_Q) / 4) - 1));
+    }
+  }
+
   _update() {
+    this._driveHelpers();
     this.modelRoot.updateMatrixWorld(true);
   }
 
@@ -141,6 +185,23 @@ export class NguoiRigController {
     return pose;
   }
 
+  /**
+   * Thân trên của poseUp trên hông + chân của poseLow; hướng thân trên (spine.001) giữ như poseUp, cùng luật PutLegs trong ModelView.cs.
+   * Vũ khí 'free' dời theo eo. Áp lên rig và trả pose đã ghép.
+   */
+  mergeLower(poseUp, poseLow) {
+    this.applyPose(poseUp);
+    const upQ = this.getBoneWorldQuaternion('spine.001');
+    const waist = () => this.modelRoot.worldToLocal(this.getBoneWorldPosition('spine.001'));
+    const p0 = waist();
+    const pick = (p, lower) => Object.entries(p.bones).filter(([n]) => LOWER_BONE_RE.test(n) === lower);
+    this.applyPose({ rootPos: poseLow.rootPos, bones: Object.fromEntries([...pick(poseUp, false), ...pick(poseLow, true)]) });
+    this.setBoneWorldQuaternion('spine.001', upQ, true);
+    const weapon = poseUp.weapon ? structuredClone(poseUp.weapon) : null;
+    if (weapon?.attach === 'free') weapon.pos = waist().sub(p0).add(new THREE.Vector3().fromArray(weapon.pos || [0, 0, 0])).toArray();
+    return this.extractPose(weapon);
+  }
+
   /** Tên chuẩn của xương; nhận cả tên đã bỏ dấu kiểu GLTFLoader ('index01R' -> 'index.01.R'). */
   resolveBoneName(bn) {
     return this.bones[bn] ? bn : this._nameByKey.get(keyOf(bn)) ?? bn;
@@ -165,8 +226,27 @@ export class NguoiRigController {
     return hit ? new THREE.Quaternion().setFromEuler(e) : n;
   }
 
+  /**
+   * Bàn tay không tự lật / úp: phần xoay quanh trục cẳng tay chuyển hết sang forearm.X.001 (tối đa ±85 độ), cổ tay chỉ còn gập và nghiêng.
+   * Trả delta bàn tay không còn phần lật.
+   */
+  _pronate(bn, q) {
+    const fa = `forearm.${bn.slice(-1)}.001`;
+    if (!this.bones[fa]) return q;
+    const rest = this.restLocalQuat[bn];
+    const inFa = rest.clone().multiply(q).multiply(rest.clone().invert()); // delta bàn tay nhìn từ cẳng tay
+    const twist = (a) => { const t = 2 * Math.atan2(a.y, a.w); return Math.atan2(Math.sin(t), Math.cos(t)); };
+    const rotY = (t) => new THREE.Quaternion().setFromAxisAngle(UP, t);
+    const t = twist(inFa);
+    const now = twist(this.getBoneDeltaQuat(fa));
+    const want = this.enforceLimits ? THREE.MathUtils.clamp(now + t, -PRONATE_MAX, PRONATE_MAX) : now + t;
+    this.bones[fa].quaternion.copy(this.restLocalQuat[fa]).multiply(rotY(want));
+    return rest.clone().invert().multiply(rotY(-t)).multiply(inFa).multiply(rest).normalize();
+  }
+
   setBoneDeltaQuat(bn, q, bypassLimits = false) {
     bn = this.resolveBoneName(bn);
+    if (bn === 'hand.L' || bn === 'hand.R') q = this._pronate(bn, q.clone().normalize());
     const d = bypassLimits ? q.clone().normalize() : this.clampBoneDeltaQuat(bn, q);
     this.bones[bn].quaternion.copy(this.restLocalQuat[bn]).multiply(d);
     this._update();

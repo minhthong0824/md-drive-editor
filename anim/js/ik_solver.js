@@ -12,7 +12,7 @@ export const IK_CHAINS = {
 };
 
 // Khoảng từ khớp tới đáy giải phẫu (m) của 4 đầu chi; dùng đo chạm / xuyên sàn.
-export const LIMB_FLOOR_CLEARANCE = { foot: 0.105, toe: 0.035, toeTip: 0.035, hand: 0.025, handTip: 0.020, fingerTip: 0.010 };
+export const LIMB_FLOOR_CLEARANCE = { foot: 0.083, toe: 0.022, toeTip: 0.022, hand: 0.025, handTip: 0.020, fingerTip: 0.010 };
 const FOOT_SOLE = LIMB_FLOOR_CLEARANCE.foot; // đầu xương foot -> đế
 const TOE_SOLE = LIMB_FLOOR_CLEARANCE.toe;
 
@@ -229,14 +229,14 @@ const SPINE_CHAIN = ['spine', 'spine.001', 'spine.002', 'spine.003'];
  * 'spine': dời rootPos đúng độ lệch. 'spine.001..003': dời rootPos 75% độ lệch + uốn spine.001..cha của boneName
  * về phía đích (CCD, kẹp BONE_LIMITS). Trả kết quả movePelvisWithLegIK kèm error (m) của đầu xương kéo.
  */
-export function dragSpineBoneIK(rig, boneName, targetWorldPos, anchors) {
+export function dragSpineBoneIK(rig, boneName, targetWorldPos, anchors, lockPelvis = false) {
   const idx = SPINE_CHAIN.indexOf(boneName);
   if (idx < 0) throw new Error(`dragSpineBoneIK không hỗ trợ ${boneName}`);
   const toChar = (v) => rig.modelRoot.worldToLocal(v.clone());
   const cur = rig.getBoneWorldPosition(boneName);
   const dChar = toChar(targetWorldPos).sub(toChar(cur)).multiplyScalar(idx === 0 ? 1 : 0.75);
   const [x, y, z] = rig.getRootPos();
-  const res = movePelvisWithLegIK(rig, [x + dChar.x, y + dChar.y, z + dChar.z], anchors);
+  const res = lockPelvis ? {} : movePelvisWithLegIK(rig, [x + dChar.x, y + dChar.y, z + dChar.z], anchors);
   for (let it = 0; it < 4 && idx > 1; it++) {
     for (let j = idx - 1; j >= 1; j--) {
       const pivot = rig.getBoneWorldPosition(SPINE_CHAIN[j]);
@@ -278,7 +278,7 @@ function limbLow(rig, chainId) {
   const endWorldPos = rig.getBoneWorldPosition(end);
   let minY;
   if (chainId.startsWith('leg.')) {
-    minY = Math.min(endWorldPos.y - C.foot, rig.getBoneWorldPosition(`toe.${s}`).y - C.toe, rig.getBoneTailWorldPosition(`toe.${s}`).y - C.toeTip);
+    minY = rig.getSoleMinY(s) ?? Math.min(endWorldPos.y - C.foot, rig.getBoneWorldPosition(`toe.${s}`).y - C.toe, rig.getBoneTailWorldPosition(`toe.${s}`).y - C.toeTip);
   } else {
     minY = Math.min(endWorldPos.y - C.hand, rig.getBoneTailWorldPosition(end).y - C.handTip);
     for (const f of FINGERS) {

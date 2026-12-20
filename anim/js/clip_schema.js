@@ -290,7 +290,7 @@ export function retimeClipToSpec(clip, spec, sampleClipPoseFn) {
 // ---------- giới hạn giải phẫu: độ, [min,max] cho Euler 'XYZ' cục bộ của delta ----------
 // Đo trục trên anime_hero.glb (+X nhân vật = trái, +Z = trước) và clip thật:
 //   forearm/shin +rx = gập khuỷu/gối; thigh −rx = gập đùi ra trước, thigh.R +rz = dạng; hand rz = gập/duỗi cổ tay,
-//   hand rx = nghiêng trụ/quay; foot +rx = gập xuống; toe +rx = gập ngón lên. Khung .L = gương .R => Euler (x, −y, −z).
+//   hand rx = nghiêng trụ/quay (lật / úp bàn tay thì forearm.001 xoay, xem rig_math._pronate); foot +rx = gập xuống; toe +rx = gập ngón lên. Khung .L = gương .R => Euler (x, −y, −z).
 // shortcut: kẹp từng trục Euler không biểu diễn được nón vai/hông; cần chặn "tay xuyên lưng" thì đổi sang swing-twist.
 const R3 = (x, y, z) => ({ x, y, z });
 const LIMITS_R = {
@@ -303,7 +303,9 @@ const LIMITS_R = {
   'spine.006': R3([-45, 45], [-65, 65], [-35, 35]),
   'shoulder.R': R3([-35, 35], [-35, 35], [-35, 35]),
   'upper_arm.R': R3([-180, 180], [-90, 90], [-180, 180]),
-  'upper_arm.R.001': R3([-10, 10], [-50, 50], [-10, 10]),
+  'upper_arm.R.001': R3([0, 0], [0, 0], [0, 0]), // bắp tay, đùi, bắp chân là khối cứng: không xoắn giữa thân cơ
+  'thigh.R.001': R3([0, 0], [0, 0], [0, 0]),
+  'shin.R.001': R3([0, 0], [0, 0], [0, 0]),
   'forearm.R': R3([-5, 145], [-10, 10], [-10, 10]),
   'forearm.R.001': R3([-5, 5], [-85, 85], [-5, 5]),
   'hand.R': R3([-35, 35], [-25, 25], [-75, 75]),

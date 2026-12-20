@@ -146,9 +146,10 @@ export const ARC_OPTIONS = [
   { id: 'arcOut', label: 'Vòng ngoài / ngang (Quạt rộng)' },
   { id: 'arcDown', label: 'Vòng dưới (Hất từ dưới lên)' },
   { id: 'arcIn', label: 'Vòng vào trong (Chém chéo ngực)' },
+  { id: 'free', label: 'Tự kéo (chấm vàng trên khung nhìn)' },
 ];
 const ARC_DEFAULTS = {
-  count: 3, easing: 'easeInOut', arcMode: 'straight', arcHeight: 0.35,
+  count: 3, easing: 'easeInOut', arcMode: 'straight', arcHeight: 0.35, arcDir: [0, 1, 0],
   affectRightArm: true, affectLeftArm: false, affectWeapon: true, weaponLocks: null, weaponLength: 1.17,
 };
 const SHOULDER_ARC_DEG = 8; // vai nhún theo cung, tối đa ở giữa cung khi arcHeight = 0.35 m
@@ -158,10 +159,12 @@ function handPositions(rig, pose) {
   return { R: rig.getBoneWorldPosition('hand.R'), L: rig.getBoneWorldPosition('hand.L') };
 }
 
-/** Hướng lệch cung (world, đơn vị), vuông góc với đường đi thẳng của cổ tay. */
-function arcDirection(rig, mode, side, motion) {
+/** Hướng lệch cung (world, đơn vị): 'free' theo arcDir (không gian nhân vật), còn lại vuông góc với đường đi thẳng của cổ tay. */
+function arcDirection(rig, o, side, motion) {
+  const mode = o.arcMode;
   rig.modelRoot.updateWorldMatrix(true, false);
   const rootQ = rig.modelRoot.getWorldQuaternion(new THREE.Quaternion());
+  if (mode === 'free') return new THREE.Vector3().fromArray(o.arcDir).applyQuaternion(rootQ);
   const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(rig.getStandingYaw()));
   const toWorld = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(yawQ).applyQuaternion(rootQ);
   const out = side === 'R' ? -1 : 1; // +X nhân vật = bên trái
@@ -180,7 +183,7 @@ function applyArc(rig, pose, t, ctx, o) {
   if (Math.abs(k) < 1e-9) return weapon;
   const sides = [o.affectRightArm && 'R', o.affectLeftArm && 'L'].filter(Boolean);
   const lead = sides[0] || 'R';
-  const off = arcDirection(rig, o.arcMode, lead, ctx.hB[lead].clone().sub(ctx.hA[lead])).multiplyScalar(k * o.arcHeight);
+  const off = arcDirection(rig, o, lead, ctx.hB[lead].clone().sub(ctx.hA[lead])).multiplyScalar(k * o.arcHeight);
   const locked = o.weaponLocks && o.affectWeapon && weapon;
   const W = locked ? rig.computeWeaponWorldTransform(weapon) : null;
   const targets = Object.fromEntries(sides.map((s) => [s, {
@@ -211,7 +214,7 @@ function applyArc(rig, pose, t, ctx, o) {
 
 /**
  * Như generateTweenFrames nhưng tay (và vũ khí) đi theo cung `arcMode`, lệch tối đa arcHeight (m) ở giữa.
- * options: { count, easing, arcMode, arcHeight, affectRightArm, affectLeftArm, affectWeapon, weaponLocks: { R, L } }.
+ * options: { count, easing, arcMode, arcHeight, arcDir, affectRightArm, affectLeftArm, affectWeapon, weaponLocks: { R, L } }.
  * arcMode 'straight' hoặc thiếu rigCtrl => tween thẳng. Dáng rig được trả lại như trước khi gọi. Sửa trực tiếp clip, trả clip.
  */
 export function generateArcTweenFrames(clip, frameA, frameB, options = {}, rigCtrl = null) {
@@ -241,10 +244,11 @@ export function generateArcTweenFrames(clip, frameA, frameB, options = {}, rigCt
   return clip;
 }
 
-/** Đường cung xem trước (world): { handR: [[x,y,z]...], weaponTip: [[x,y,z]...] } với steps+1 điểm. Rig giữ nguyên dáng. */
+/** Đường cung xem trước (world): { hand: [[x,y,z]...], weaponTip: [...] } với steps+1 điểm; mid = giữa đường thẳng, handle = đỉnh cung (chấm kéo). Rig giữ nguyên dáng. */
 export function computeArcPreviewPoints(poseA, poseB, options = {}, rigCtrl = null, steps = 16) {
   const o = { ...ARC_DEFAULTS, ...options };
-  const res = { handR: [], weaponTip: [] };
+  const res = { hand: [], weaponTip: [], mid: null, handle: null };
+  const lead = o.affectLeftArm && !o.affectRightArm ? 'L' : 'R';
   if (!rigCtrl) return res;
   const saved = rigCtrl.extractPose();
   try {
@@ -255,12 +259,16 @@ export function computeArcPreviewPoints(poseA, poseB, options = {}, rigCtrl = nu
       const pose = blendPoses(poseA, poseB, t);
       rigCtrl.applyPose(pose);
       const weapon = o.arcMode === 'straight' ? pose.weapon : applyArc(rigCtrl, pose, t, ctx, o);
-      res.handR.push(rigCtrl.getBoneWorldPosition('hand.R').toArray());
+      res.hand.push(rigCtrl.getBoneWorldPosition(`hand.${lead}`).toArray());
       if (weapon) {
         const W = rigCtrl.computeWeaponWorldTransform(weapon);
         res.weaponTip.push(new THREE.Vector3(0, o.weaponLength, 0).applyQuaternion(W.quaternion).add(W.position).toArray());
       }
     }
+    const mid = handPositions(rigCtrl, blendPoses(poseA, poseB, 0.5))[lead];
+    res.mid = mid.toArray();
+    if (o.arcMode !== 'straight') mid.add(arcDirection(rigCtrl, o, lead, ctx.hB[lead].clone().sub(ctx.hA[lead])).multiplyScalar(o.arcHeight));
+    res.handle = mid.toArray();
   } finally {
     rigCtrl.applyPose(saved);
   }

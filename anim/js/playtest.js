@@ -1,4 +1,5 @@
 // Chơi thử thời gian thực: máy trạng thái idle/run/jump/guard/dodge/attack/skill chạy trên clip đang chỉnh.
+import * as THREE from 'three';
 import { sampleClipPose, blendPoses } from './tween_engine.js';
 import { getAttackPhase } from './clip_schema.js';
 
@@ -19,6 +20,13 @@ const GRAV = 12;
 const RUN_SPEED = 3.0;
 const HITSTOP = 0.045;
 const HZ = 60;
+// Vừa đánh / thủ vừa đi: cùng số với ModelView.ApplyMove2D (StrideMps, 0.85 / 0.7, LegCenterDeg, AnkleH, ToeH) và core:combat2d (attackMoveFactor, guardMoveFactor)
+const ATTACK_MOVE = 0.6;
+const GUARD_MOVE = 0.4;
+const STRIDE_MPS = 2.6;
+const LEG_CENTER = (17 * Math.PI) / 180;
+const ANKLE_H = 0.085;
+const TOE_H = 0.02;
 
 export class PlaytestController {
   /**
@@ -46,7 +54,7 @@ export class PlaytestController {
     this.clip = null; this.frame = 0; this.speed = 1; this.loop = true;
     this.blendFrom = null; this.blendT = 1; this.blendDur = 0.1;
     this.lastPose = null; this.acc = 0; this.hitstop = 0; this.hitDone = false;
-    this.jumpT = 0; this.jumpDur = 1;
+    this.jumpT = 0; this.jumpDur = 1; this.stepping = false; this.legK = 0;
     this.buf = {};
     this._play('Idle_Loop', { loop: true, blend: false });
   }
@@ -112,6 +120,8 @@ export class PlaytestController {
     for (const k of Object.keys(this.buf)) this.buf[k] = Math.max(0, this.buf[k] - h);
     const dir = (this.held.right ? 1 : 0) - (this.held.left ? 1 : 0);
     const grounded = this.y <= 0 && this.vy <= 0;
+    this.stepping = !!dir && grounded && (this.attacking || (this.st === 'guard' && this.held.guard));
+    if (this.stepping) this.x = Math.max(-8, Math.min(8, this.x + dir * RUN_SPEED * (this.attacking ? ATTACK_MOVE : GUARD_MOVE) * h));
 
     if (this.comboShow && !this.attacking) {
       this.comboTimer -= h;
@@ -204,11 +214,27 @@ export class PlaytestController {
     let pose = sampleClipPose(this.clip, this.frame);
     if (this.blendFrom && this.blendT < 1) pose = blendPoses(this.blendFrom, pose, this.blendT);
     this.lastPose = pose;
-    this.rig.applyPose(pose);
     this.root.position.set(this.x, this.y, 0);
     this.root.rotation.y = this.faceY;
+    if (!this.paused) this.legK = Math.max(0, Math.min(1, this.legK + (this.stepping ? 9 : -9) * dt));
+    const run = this.legK > 0 && this.getClip('Run_Loop');
+    if (run) pose = this._stepLegs(pose, run); else this.rig.applyPose(pose);
     this._hud();
     return pose;
+  }
+
+  /** Ghép chân chạy vào thân trên đang đánh / thủ như trong game; pha chân theo quãng đường nên lùi thì bước lùi. */
+  _stepLegs(pose, run) {
+    const { rig, root, legK: k } = this;
+    const face = Math.sign(Math.sin(this.faceTarget)) || 1;
+    const runPose = sampleClipPose({ ...run, loop: true }, ((this.x * face) / STRIDE_MPS) * (run.fps || 30));
+    const out = rig.mergeLower(pose, blendPoses(pose, runPose, k * (this.attacking ? 0.85 : 0.7)));
+    const fwd = new THREE.Vector3(Math.sin(this.faceY), 0, Math.cos(this.faceY));
+    const swing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, -1, 0).cross(fwd), LEG_CENTER * k);
+    for (const s of ['L', 'R']) rig.applyWorldDeltaToBone(`thigh.${s}`, swing, true);
+    const y = (n) => Math.min(...['L', 'R'].map((s) => rig.getBoneWorldPosition(`${n}.${s}`).y));
+    root.position.y += (this.y - Math.min(y('foot') - ANKLE_H, y('toe') - TOE_H)) * k;
+    return out;
   }
 
   /** Tua từng khung (khi Pause): dir = ±1 khung của clip hiện tại. */
