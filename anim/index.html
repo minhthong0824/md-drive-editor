@@ -84,6 +84,7 @@
         <button id="btnGroundBody" title="Dời cả người lên/xuống để chân hoặc tay thấp nhất vừa chạm sàn">⤓ Chạm sàn</button>
         <button id="btnTouchMode" title="Chạm vào ống xương: kéo đầu chi (IK) hay xoay khớp (FK)">Chạm xương: Dời IK</button>
         <button id="btnXray" title="Giữ Alt trên PC: xuyên lớp chọn khớp">X-Ray chọn khớp</button>
+        <button id="btnRings" title="Hiện vòng quanh trục xương: kéo vòng để vặn xương (lật / úp bàn tay, xoay hông, eo, ngực, cổ, đầu, đùi ra / vào)">◯ Vòng xoay</button>
         <button id="btnHideBones" title="Ẩn / hiện mọi xương, khớp và tay cầm IK (vẫn chạm vào người để chọn được)">🦴 Ẩn xương</button>
         <span class="seg" id="viewMode">
           <button data-m="parts16" class="on">16 màu</button><button data-m="clay">Clay xám</button><button data-m="black">Đen hoàn toàn</button><button data-m="silhouette">Silhouette + VFX</button>
@@ -210,7 +211,7 @@
       <button data-tab="ik">IK</button>
       <button data-tab="weapon">Vũ khí</button>
       <button data-tab="tween">Tween</button>
-      <button data-tab="weight">Weight</button>
+      <button data-tab="weight" hidden>Weight</button><!-- tạm tắt (người dùng 21/12): khó dùng, cần làm lại cho dễ hơn -->
     </div>
 
     <div class="tabpane on" id="tab-joint">

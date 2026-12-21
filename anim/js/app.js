@@ -1186,6 +1186,93 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 panes.forEach(bindPane);
+
+// ---------------- vòng xoay quanh trục xương (như vòng FK của rig Rain, Blender Studio) ----------------
+// Kéo vòng = vặn xương quanh trục dọc của nó; góc vẫn kẹp theo BONE_LIMITS khi bật "Giới hạn giải phẫu".
+const RING_BONES = [ // xương, phần dọc xương đặt vòng, bán kính (m); vòng ở cẳng tay dưới = lật / úp bàn tay
+  ['spine', 0.2, 0.17], ['spine.001', 0.5, 0.15], ['spine.003', 0.5, 0.16], ['spine.004', 0.5, 0.065], ['spine.006', 0.35, 0.12],
+  ...['L', 'R'].flatMap((s) => [[`upper_arm.${s}`, 0.3, 0.06], [`forearm.${s}.001`, 0.85, 0.05], [`thigh.${s}`, 0.3, 0.095], [`foot.${s}`, 0.35, 0.06]]),
+];
+const rings = new THREE.Group();
+rings.visible = false;
+scene.add(rings);
+const ringHits = [];
+let ringsRig = null;
+let ringDrag = null;
+function buildRings() {
+  rings.clear(); ringHits.length = 0; ringsRig = rig;
+  for (const [bn, at, r] of RING_BONES) {
+    if (!rig.bones[bn]) continue;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.004, 6, 48).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffd34d, depthTest: false, transparent: true, opacity: 0.85 }));
+    ring.renderOrder = 999;
+    const hit = new THREE.Mesh(new THREE.TorusGeometry(r, 0.02, 6, 32).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ visible: false }));
+    hit.userData.bone = bn;
+    ring.add(hit); ringHits.push(hit);
+    const kid = rig.bones[bn].children.find((c) => c.isBone);
+    Object.assign(ring.userData, { bone: bn, at, len: kid ? kid.position.length() : 0 });
+    rings.add(ring);
+  }
+}
+function updateRings() {
+  rings.visible = !!(S.rings && rig && S.mode === 'edit');
+  if (!rings.visible) return;
+  if (ringsRig !== rig) buildRings();
+  for (const ring of rings.children) {
+    const { bone, at } = ring.userData;
+    const b = rig.bones[bone];
+    const kid = b.children.find((c) => c.isBone);
+    const p = rig.getBoneWorldPosition(bone);
+    const end = kid ? kid.getWorldPosition(new V3()) : p.clone().add(new V3(0, 0.2, 0).applyQuaternion(rig.getBoneWorldQuaternion(bone)));
+    ring.position.copy(p).lerp(end, at);
+    ring.quaternion.copy(rig.getBoneWorldQuaternion(bone));
+    ring.material.color.set(S.sel?.type === 'bone' && S.sel.name === bone ? 0xff5a36 : 0xffd34d);
+  }
+}
+function twistBone(bn, d) {
+  rig.setBoneDeltaQuat(bn, rig.getBoneDeltaQuat(bn).multiply(new Q().setFromAxisAngle(new V3(0, 1, 0), d)));
+  if (bn === 'spine') applyPins();
+  followHandLock({ name: bn });
+  edited(); syncGizmo(); refreshSliders();
+}
+function bindRings(pane) {
+  const { el: canvas, camera } = pane;
+  const ang = (e) => Math.atan2(-(e.clientY - ringDrag.cy), e.clientX - ringDrag.cx);
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!rings.visible || ringDrag || arcDrag || e.target.closest('button')) return;
+    aimRay(e, pane);
+    const bn = raycaster.intersectObjects(ringHits, false)[0]?.object.userData.bone;
+    if (!bn) return;
+    e.stopImmediatePropagation();
+    if (lowerLocked({ type: 'bone', name: bn })) return;
+    if (S.playing) togglePlay();
+    canvas.setPointerCapture(e.pointerId);
+    selectBone(bn);
+    const ring = rings.children.find((x) => x.userData.bone === bn);
+    const r = canvas.getBoundingClientRect(); const c = ring.position.clone().project(camera);
+    const axis = new V3(0, 1, 0).applyQuaternion(ring.quaternion);
+    const dot = axis.dot(ring.position.clone().sub(camera.position).normalize());
+    // nhìn vòng từ cạnh thì vẽ vòng không ra hướng: kéo ngang để vặn
+    ringDrag = { id: e.pointerId, bn, cx: r.left + ((c.x + 1) / 2) * r.width, cy: r.top + ((1 - c.y) / 2) * r.height, sgn: -Math.sign(dot) || 1, edge: Math.abs(dot) < 0.3, x: e.clientX };
+    ringDrag.a = ang(e);
+  }, true);
+  canvas.addEventListener('pointermove', (e) => {
+    if (ringDrag?.id !== e.pointerId) return;
+    e.stopImmediatePropagation();
+    let d;
+    if (ringDrag.edge) { d = (e.clientX - ringDrag.x) * 0.012; ringDrag.x = e.clientX; }
+    else { const a = ang(e); d = Math.atan2(Math.sin(a - ringDrag.a), Math.cos(a - ringDrag.a)) * ringDrag.sgn; ringDrag.a = a; }
+    if (d) twistBone(ringDrag.bn, d);
+  }, true);
+  for (const ev of ['pointerup', 'pointercancel']) canvas.addEventListener(ev, (e) => {
+    if (ringDrag?.id !== e.pointerId) return;
+    e.stopImmediatePropagation();
+    ringDrag = null;
+    S.lastDragEnd = performance.now();
+    if (S.dirty) commitEdit();
+  }, true);
+}
+panes.forEach(bindRings);
 const weightTool = createWeightTool({
   scene, panes, toast, isTabOn: () => $('#tab-weight').classList.contains('on'),
   pickJoint: (rc) => overlay?.pickJoint(rc), restoreMaterial: () => { if (S.model) mats.apply(S.model, S.matMode); },
@@ -1374,6 +1461,7 @@ function enterPlay() {
   $('#btnTopOpen')?.classList.remove('on'); $('#btnTopVideo')?.classList.remove('on');
   S.playing = false; syncPlayBtn();
   S.mode = 'play';
+  rings.visible = false;
   document.activeElement?.blur?.();
   document.body.classList.replace('mode-edit', 'mode-play');
   eachTc((tc) => tc.detach());
@@ -1437,6 +1525,7 @@ function loop(now) {
     }
     if (!S.dragging) for (const [id, on] of Object.entries(S.ik)) if (on && !(S.sel?.type === 'ik' && S.sel.name === id)) ikHandles[id].position.copy(rig.getBoneWorldPosition(IK_CHAINS[id].end));
     overlay?.update();
+    updateRings();
     updateFloor();
   } else {
     const pose = pt.update(dt);
@@ -1621,6 +1710,7 @@ function bindUi() {
     if (S.hideBones) select(null);
     syncBones();
   };
+  $('#btnRings').onclick = (e) => { S.rings = !S.rings; e.currentTarget.classList.toggle('on', S.rings); };
   $('#btnXray').onclick = () => { S.xrayLatch = !S.xrayLatch; setXray(); $('#btnXray').classList.toggle('on', S.xrayLatch); };
   $$('#axisBtns button').forEach((b) => b.addEventListener('click', () => setAxis(b.dataset.ax)));
   $$('[data-yaw]').forEach((b) => b.addEventListener('click', () => {
