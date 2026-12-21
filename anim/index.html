@@ -210,6 +210,7 @@
       <button data-tab="ik">IK</button>
       <button data-tab="weapon">Vũ khí</button>
       <button data-tab="tween">Tween</button>
+      <button data-tab="weight">Weight</button>
     </div>
 
     <div class="tabpane on" id="tab-joint">
@@ -248,6 +249,31 @@
         <button id="btnRedo">↷ Redo</button>
       </div>
       <p class="hint">Chạm ống xương = kéo tay/chân (IK); chạm hình cầu khớp hoặc Alt+Click = xoay (FK). Phím: G dời · R xoay · X / C / Z khóa trục (bấm lại = XYZ) · Esc mở lại XYZ · Ctrl+Z/Y · Ctrl+C/V · Space phát · ←/→ đổi khung · K đặt keyframe.</p>
+    </div>
+
+    <div class="tabpane" id="tab-weight">
+      <h4>🎨 Tô weight da</h4>
+      <label class="chk"><input type="checkbox" id="wpOn"> Bật: tô màu nhiệt weight lên lưới (xanh lam 0 → đỏ 1)</label>
+      <label class="row">Xương <select id="wpBone"></select></label>
+      <div class="btnrow"><button id="wpMirrorBone">⇄ Xương đối xứng</button></div>
+      <div class="btnrow toggles" id="wpOps">
+        <button data-op="add" class="on">＋ Thêm</button><button data-op="sub">－ Bớt</button><button data-op="smooth">≈ Làm mượt</button><button data-op="set">＝ Đặt giá trị</button><button data-op="pick">👆 Chọn xương</button>
+      </div>
+      <label class="row">Bán kính <input type="range" id="wpRadius" min="1" max="15" step="0.5" value="4"> <span id="wpRadiusV"></span></label>
+      <label class="row">Độ mạnh <input type="range" id="wpStrength" min="1" max="100" value="30"> <span id="wpStrengthV"></span></label>
+      <label class="row">Giá trị đặt <input type="range" id="wpTarget" min="0" max="100" value="50"> <span id="wpTargetV"></span></label>
+      <label class="chk"><input type="checkbox" id="wpMirror" checked> Đối xứng trái ↔ phải</label>
+      <label class="chk"><input type="checkbox" id="wpWarn"> Xem vùng Mobile bỏ weight (xương thứ 3–4 ≥ 5%: tím)</label>
+      <div class="btnrow"><button id="wpUndo" disabled>↶ Hoàn tác</button><button id="wpRedo" disabled>↷ Làm lại</button></div>
+      <p class="hint" id="wpStatus"></p>
+      <p class="hint" id="wpInfo"></p>
+      <h4>Lưu</h4>
+      <label class="chk"><input type="checkbox" id="wpAll"> Lưu toàn bộ lưới (bỏ tích: chỉ đỉnh đã sửa)</label>
+      <div class="btnrow">
+        <button id="wpSave" class="primary">💾 Lưu weight</button><button id="wpLoad">📂 Nạp weight đã lưu</button>
+        <button id="wpDown">⬇ Tải tệp</button><button id="wpOpen">📄 Mở tệp</button><input type="file" id="wpFile" accept=".json" hidden>
+      </div>
+      <p class="hint">Kéo trên thân = tô (chạm ra ngoài thân = xoay camera). Mỗi nét xong tự chia lại tổng = 1, giữ tối đa 4 xương / đỉnh. Phát clip hoặc chỉnh dáng ở tab Khớp để xem da co giãn; lớp màu vẫn giữ khi đổi tab. "Chọn xương": chạm lên thân lấy xương mạnh nhất ở đó và xem weight của đỉnh.</p>
     </div>
 
     <div class="tabpane" id="tab-hand">

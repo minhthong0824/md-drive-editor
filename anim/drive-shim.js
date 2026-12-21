@@ -39,7 +39,7 @@ async function writeClip(name, body) {
 async function clipList() {
   const m = new Map(D.anim.clips.map((c) => [c.name, { name: c.name, size: D.files[c.f][1], mtime: c.mtime }]));
   for (const f of await driveClips()) if (!(m.get(f.name)?.mtime >= ms(f))) m.set(f.name, { name: f.name, size: +f.size, mtime: ms(f) });
-  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [...m.values()].filter((c) => !c.name.startsWith('weights_')).sort((a, b) => a.name.localeCompare(b.name));   // weights_*.json của tab Weight lưu cùng thư mục
 }
 
 const netFetch = window.fetch.bind(window), here = new URL('.', location.href).pathname;

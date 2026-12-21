@@ -19,6 +19,7 @@ import {
   createWeapons, createCharacterMaterials, VFX_SYSTEMS, SkeletonOverlay, SlashTrail, OnionSkinManager, pickBoneFromMesh,
 } from './weapons_vfx.js';
 import { PlaytestController } from './playtest.js';
+import { createWeightTool } from './weight_tool.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1185,10 +1186,15 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 panes.forEach(bindPane);
+const weightTool = createWeightTool({
+  scene, panes, toast, isTabOn: () => $('#tab-weight').classList.contains('on'),
+  pickJoint: (rc) => overlay?.pickJoint(rc), restoreMaterial: () => { if (S.model) mats.apply(S.model, S.matMode); },
+});
 
 // ---------------- nạp mô hình / dữ liệu ----------------
 const gltfLoader = new GLTFLoader();
-function setupModel(gltf) {
+function setupModel(gltf, name = 'anime_hero.glb') {
+  weightTool.setOn(false);
   if (S.model) scene.remove(S.model);
   if (overlay) { scene.remove(overlay.lines); scene.remove(overlay.segGroup); }
   onion?.ghosts.forEach((g) => scene.remove(g.root));
@@ -1212,6 +1218,7 @@ function setupModel(gltf) {
     rig, charRoot: model, getClip: findClip,
     onHud: updateHud,
   });
+  weightTool.setModel(model, gltf.parser?.json, name);
   pt.onWeapon = (k) => $$('#wpBtns button').forEach((b) => b.classList.toggle('on', b.dataset.w === k));
 }
 
@@ -1282,7 +1289,7 @@ async function init() {
     if (!url) return;
     try {
       const gltf = await gltfLoader.loadAsync(`${url}?t=${Date.now()}`);
-      setupModel(gltf); select(null); applyFrame();
+      setupModel(gltf, url.split('/').pop()); select(null); applyFrame();
       toast(`Đã đổi nhân vật: ${url.split('/').pop()} (${rig.boneNames.length} xương)`);
     } catch (err) { toast(`Không nạp được ${url}: ${err.message}`, true); }
   };
@@ -1835,7 +1842,7 @@ function bindUi() {
     if (!f) return;
     try {
       const gltf = await gltfLoader.parseAsync(await f.arrayBuffer(), '');
-      setupModel(gltf); select(null); applyFrame();
+      setupModel(gltf, f.name); select(null); applyFrame();
       toast(`Đã nạp ${f.name}`);
     } catch (err) { toast(`GLB lỗi: ${err.message}`, true); }
   };
