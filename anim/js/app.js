@@ -396,7 +396,18 @@ function rebuildCombo() {
   selectClip(out.name); pushHistory();
   toast(`Đã ghép ${COMBO_CLIPS[w].length} đòn thành ${out.name} (Undo nếu đổi ý)`);
 }
-function edited() { S.dirty = true; syncHistoryUi(); }
+/** Khóa đầu nhìn trước: chỉnh khớp khác thì cổ + đầu tự bù để mặt giữ hướng như dáng idle. Đang chỉnh chính cổ / đầu thì không can thiệp. */
+const NECK = ['spine.004', 'spine.005', 'spine.006'];
+let headFront = null;
+function holdHead() {
+  if (!S.lockHead || !headFront || !rig || NECK.includes(S.sel?.name)) return;
+  for (const [i, n] of NECK.entries()) {
+    const cur = rig.getBoneWorldQuaternion('spine.006');
+    const d = new Q().slerp(headFront.clone().multiply(cur.invert()), 1 / (NECK.length - i));
+    rig.applyWorldDeltaToBone(n, d);
+  }
+}
+function edited() { holdHead(); S.dirty = true; syncHistoryUi(); }
 
 // ---------------- chọn / gizmo ----------------
 function selName(sel = S.sel) {
@@ -1574,6 +1585,7 @@ async function init() {
   try { S.videos = (await fetchJson('/api/videos')).videos; } catch { S.videos = []; }
   fillSelect($('#vgSel'), S.videos.length ? S.videos.map((v) => [v.name, v.name]) : [['', '(không có video)']]);
   addAttackTemplates();
+  if (idlePose('kiem')) { rig.modelRoot.updateWorldMatrix(true, true); headFront = rig.getBoneWorldQuaternion('spine.006'); }
   setOnion(S.onion);
   S.clipName = findClip('f_kiem_1')?.name || S.userDoc.clips[0]?.name || S.baseDoc.clips[0]?.name;
   selectClip(S.clipName);
@@ -1892,6 +1904,12 @@ function bindUi() {
     S.lockLower = !S.lockLower;
     $('#btnLockLower').classList.toggle('on', S.lockLower);
     select(S.sel);
+  };
+  $('#btnLockHead').onclick = () => {
+    if (S.dirty) commitEdit();
+    S.lockHead = !S.lockHead;
+    $('#btnLockHead').classList.toggle('on', S.lockHead);
+    if (S.lockHead) toast('Đầu sẽ giữ hướng nhìn trước mỗi khi bạn chỉnh khớp khác');
   };
   $('#btnGroundBody').onclick = groundWholeBody;
   $('#btnGroundBody2').onclick = groundWholeBody;
