@@ -14,8 +14,9 @@ import {
   movePelvisWithLegIK, dragJointIK, ikPoint, drawBone, rollWeaponWithArm, syncWeaponAndSecondaryHandFromDriver, computeWeaponFromLockedHand, checkFloorContacts, groundLimbToFloor, clampTargetAboveFloor,
 } from './ik_solver.js';
 import {
-  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, strikeKeys, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, attackTemplate, composeCombo, repaceFrames, paceEase, paceOf, EASINGS,
+  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, strikeKeys, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, composeCombo, repaceFrames, paceEase, paceOf, EASINGS,
 } from './tween_engine.js';
+import { refreshAttackTemplates } from './clip_regen.js';
 import {
   createWeapons, createCharacterMaterials, VFX_SYSTEMS, SkeletonOverlay, SlashTrail, OnionSkinManager, pickBoneFromMesh,
 } from './weapons_vfx.js';
@@ -374,16 +375,11 @@ function pasteIdle() {
   ensureFreeForLocks(); applyPins(); commitEdit(true); syncGizmo(); refreshSliders();
   toast(`Đã dán dáng idle vào khung ${S.frame}`);
 }
-/** Thêm clip khung cho mọi đòn + combo còn thiếu (không đụng clip đã có). */
+/** Thêm clip khung cho mọi đòn + combo còn thiếu; clip khung CHƯA sửa thì sinh lại theo nhịp mới (clip_regen.js). */
 function addAttackTemplates() {
   if (!findClip('Idle_Loop')) return;
-  const add = (c) => { S.userDoc.clips.push(c); S.originals[c.name] = structuredClone(c); };
-  const has = (n) => S.userDoc.clips.some((c) => c.name === n);
-  for (const [name, spec] of Object.entries(ATTACK_SPECS)) {
-    const old = /^f_kiem_([1-4])$/.exec(name); // combo kiếm người dùng đã sửa: chép dáng sang khung mới
-    if (!has(name)) add(attackTemplate(name, spec, idlePose(spec.weapon), old && findClip(`Sword_Combo${old[1]}`)));
-  }
-  for (const [w, names] of Object.entries(COMBO_CLIPS)) if (!has(`f_${w}_combo`)) add(composeCombo(names.map(findClip), `f_${w}_combo`));
+  const r = refreshAttackTemplates(S.userDoc.clips, { find: findClip, idleFor: idlePose, onSet: (c) => { S.originals[c.name] = structuredClone(c); } });
+  if (r.regenerated.length) toast(`Đã sinh lại ${r.regenerated.length} clip khung chưa sửa theo nhịp mới (vào thế 20, đánh 8)`);
 }
 /** Ghép lại clip combo của vũ khí đang chọn từ các đòn lẻ hiện có. */
 function rebuildCombo() {

@@ -235,31 +235,40 @@ export function getAttackPhase(clip, frame) {
 }
 
 // ---------- khung đòn 60Hz: 3 pha (docs/thiet-ke/khung-don-danh.md) ----------
-// Luật trong game (packs/core/data/moves/*.json) ghi startup / active / recovery, đòn chạm ở khung startup + 1.
-// Clip chia theo mắt nhìn: VÀO THẾ (tay lóe sáng) → ĐÁNH (vệt sáng, khung cuối = khung chạm) → THU THẾ (về idle; bị cắt khi có đòn nối).
-export const MIN_STARTUP = 13; // khung lấy đà của đòn quái: báo trước 0,27 giây ở tốc độ trận 80%
+// Người dùng chốt 23/12: mọi đòn VÀO THẾ 20 khung + ĐÁNH 8 khung (khung cuối = khung chạm, số 27) + THU THẾ = active - 1 + recovery.
+// Đây là khung người dùng vẽ; game tự co giãn pha vào thế theo luật (startup) khi chạy.
+export const WINDUP_FRAMES = 20;
+export const STRIKE_FRAMES = 8;
 export function attackPhases(startup, active, recovery) {
-  const s = Math.max(MIN_STARTUP, startup);
-  const strike = Math.min(6, Math.round(s * 0.4)) + 1; // cùng công thức `swing` với MoveAnimSync2D.EvaluateAttack
+  return { windup: WINDUP_FRAMES, strike: STRIKE_FRAMES, recover: active - 1 + recovery };
+}
+/** Nhịp cũ (trước 23/12, tính từ startup): chỉ để nhận ra clip khung CHƯA sửa và sinh lại; đừng dùng cho clip mới. */
+export function legacyAttackPhases(startup, active, recovery) {
+  const s = Math.max(13, startup);
+  const strike = Math.min(6, Math.round(s * 0.4)) + 1;
   return { windup: s + 1 - strike, strike, recover: active - 1 + recovery };
 }
-const MOVE = (moveId, label, weapon, startup, active, recovery) => {
-  const { windup, strike, recover } = attackPhases(startup, active, recovery);
+const MOVE = (phasesFn) => (moveId, label, weapon, startup, active, recovery) => {
+  const { windup, strike, recover } = phasesFn(startup, active, recovery);
   const totalFrames = windup + strike + recover;
   return {
     moveId, label, weapon, fps: 60, startup, active, recovery, totalFrames,
     landmarks: { startupEnd: windup - 1, activeStart: windup, activeEnd: windup + strike - 1, recoveryEnd: totalFrames - 1 },
   };
 };
-/** Mọi đòn cần làm hoạt ảnh. Tên clip = mã đòn trong game bỏ "core:". Quyền, đại kiếm: khung theo docs/thiet-ke/vu-khi-uu-khuyet.md 3.3. */
-export const ATTACK_SPECS = Object.fromEntries([
+/** Quyền, đại kiếm: khung theo docs/thiet-ke/vu-khi-uu-khuyet.md 3.3. */
+const ATTACK_ROWS = [
   ['kiem_1', 'Kiếm Đòn 1', 'kiem', 8, 3, 13], ['kiem_2', 'Kiếm Đòn 2', 'kiem', 9, 3, 15], ['kiem_3', 'Kiếm Đòn 3', 'kiem', 10, 3, 16], ['kiem_4', 'Kiếm Đòn 4', 'kiem', 12, 4, 22],
   ['kiem_bo', 'Kiếm Bổ xuống', 'kiem', 14, 4, 22], ['kiem_hat', 'Kiếm Hất tung', 'kiem', 10, 4, 22], ['kiem_nhay', 'Kiếm Đánh trên không', 'kiem', 7, 4, 14],
   ['dao_1', 'Đao Đòn 1', 'dao', 13, 4, 18], ['dao_2', 'Đao Đòn 2', 'dao', 14, 4, 20], ['dao_3', 'Đao Đòn 3', 'dao', 17, 5, 26],
   ['thuong_1', 'Thương Đòn 1', 'thuong', 9, 3, 14], ['thuong_2', 'Thương Đòn 2', 'thuong', 11, 4, 16], ['thuong_3', 'Thương Đòn 3', 'thuong', 12, 4, 22],
   ['quyen_1', 'Quyền Đòn 1', 'none', 5, 2, 9], ['quyen_2', 'Quyền Đòn 2', 'none', 6, 2, 10], ['quyen_3', 'Quyền Đòn 3', 'none', 7, 3, 11], ['quyen_4', 'Quyền Đòn 4', 'none', 8, 3, 13], ['quyen_5', 'Quyền Đòn 5', 'none', 10, 4, 18],
   ['daikiem_1', 'Đại kiếm Đòn 1', 'daikiem', 18, 5, 28], ['daikiem_2', 'Đại kiếm Đòn 2', 'daikiem', 20, 5, 30], ['daikiem_3', 'Đại kiếm Đòn 3', 'daikiem', 24, 6, 36],
-].map(([id, ...a]) => [`f_${id}`, MOVE(`core:f_${id}`, ...a)]));
+];
+const buildSpecs = (phasesFn) => Object.fromEntries(ATTACK_ROWS.map(([id, ...a]) => [`f_${id}`, MOVE(phasesFn)(`core:f_${id}`, ...a)]));
+/** Mọi đòn cần làm hoạt ảnh. Tên clip = mã đòn trong game bỏ "core:". */
+export const ATTACK_SPECS = buildSpecs(attackPhases);
+export const LEGACY_ATTACK_SPECS = buildSpecs(legacyAttackPhases);
 /** Chuỗi đòn của từng vũ khí: ghép combo và Chơi thử cùng dùng. */
 export const COMBO_CLIPS = Object.fromEntries(['kiem', 'dao', 'thuong', 'quyen', 'daikiem'].map((w) => [w, Object.keys(ATTACK_SPECS).filter((n) => new RegExp(`^f_${w}_[0-9]$`).test(n))]));
 /** Vũ khí của chuỗi chứa clip này ('f_dao_2', 'f_dao_combo' → 'dao'); null nếu không thuộc chuỗi nào. */
