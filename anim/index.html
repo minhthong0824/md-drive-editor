@@ -72,8 +72,8 @@
       <video id="ghostVideo" muted playsinline preload="auto" loop></video>
       <canvas id="gl"></canvas>
       <div id="panes">
-        <div class="pane" id="pane0"><span class="seg pviews"><button data-view="side">Cạnh</button><button data-view="front">Trước</button><button data-view="top">Trên</button><button data-view="three">Chéo</button></span></div>
-        <div class="pane" id="pane1"><span class="seg pviews"><button data-view="side">Cạnh</button><button data-view="front">Trước</button><button data-view="top">Trên</button><button data-view="three">Chéo</button></span></div>
+        <div class="pane" id="pane0"><button class="camlock" title="Khóa camera ở hướng đang nhìn: kéo không xoay góc nhìn nữa, vẫn phóng to và dời được">🔓 Khóa hướng</button><span class="seg pviews"><button data-view="side">Cạnh</button><button data-view="front">Trước</button><button data-view="top">Trên</button><button data-view="three">Chéo</button></span></div>
+        <div class="pane" id="pane1"><button class="camlock" title="Khóa camera ở hướng đang nhìn: kéo không xoay góc nhìn nữa, vẫn phóng to và dời được">🔓 Khóa hướng</button><span class="seg pviews"><button data-view="side">Cạnh</button><button data-view="front">Trước</button><button data-view="top">Trên</button><button data-view="three">Chéo</button></span></div>
       </div>
 
       <div id="vpToolbar" class="floatbar">
@@ -84,6 +84,7 @@
         <button id="btnGroundBody" title="Dời cả người lên/xuống để chân hoặc tay thấp nhất vừa chạm sàn">⤓ Chạm sàn</button>
         <button id="btnTouchMode" title="Chạm vào ống xương: kéo đầu chi (IK) hay xoay khớp (FK)">Chạm xương: Dời IK</button>
         <button id="btnXray" title="Giữ Alt trên PC: xuyên lớp chọn khớp">X-Ray chọn khớp</button>
+        <button id="btnDraw" title="Bút cảm ứng: đặt lên khớp rồi kéo một nét theo hướng xương. Nét ngắn = chi chĩa theo chiều sâu">✏️ Vẽ chi</button>
         <button id="btnRings" title="Hiện vòng quanh trục xương: kéo vòng để vặn xương (lật / úp bàn tay, xoay hông, eo, ngực, cổ, đầu, đùi ra / vào)">◯ Vòng xoay</button>
         <button id="btnHideBones" title="Ẩn / hiện mọi xương, khớp và tay cầm IK (vẫn chạm vào người để chọn được)">🦴 Ẩn xương</button>
         <span class="seg" id="viewMode">
@@ -94,7 +95,7 @@
 
       <div id="playBar" class="floatbar">
         <span class="seg" id="wpBtns">
-          <button data-w="kiem" class="on">1 Kiếm</button><button data-w="dao">2 Đao</button><button data-w="thuong">3 Thương</button>
+          <button data-w="kiem" class="on">1 Kiếm</button><button data-w="dao">2 Đao</button><button data-w="thuong">3 Thương</button><button data-w="quyen">4 Quyền</button><button data-w="daikiem">5 Đại kiếm</button>
         </span>
         <span class="seg" id="spdBtns">
           <button data-s="0.1">0.1×</button><button data-s="0.25">0.25×</button><button data-s="0.5">0.5×</button><button data-s="1" class="on">1×</button>
@@ -110,7 +111,7 @@
         <div class="badge" id="hudPhase">—</div>
         <div class="badge" id="hudCombo">Combo ×0</div>
         <div class="hudinfo" id="hudInfo"></div>
-        <div class="hudkeys">A/D đi · W/Space nhảy · J đánh · U kỹ năng · K đỡ · L né · 1/2/3 vũ khí</div>
+        <div class="hudkeys">A/D đi · W/Space nhảy · J đánh · U kỹ năng · K đỡ · L né · 1–5 vũ khí</div>
       </div>
 
       <div id="touchPad">
@@ -163,10 +164,10 @@
               <button id="btnSetTotal">Sửa tổng khung</button>
             </div>
             <div class="grp lm">
-              <label>Lấy đà hết <input type="number" id="lmStartup" min="0" step="1"></label>
-              <label>Active từ <input type="number" id="lmAS" min="0" step="1"></label>
-              <label>Active đến <input type="number" id="lmAE" min="0" step="1"></label>
-              <label>Thu đòn hết <input type="number" id="lmRec" min="0" step="1"></label>
+              <label>Vào thế hết <input type="number" id="lmStartup" min="0" step="1"></label>
+              <label>Đánh từ <input type="number" id="lmAS" min="0" step="1"></label>
+              <label>Chạm ở (hết đánh) <input type="number" id="lmAE" min="0" step="1"></label>
+              <label>Thu thế hết <input type="number" id="lmRec" min="0" step="1"></label>
             </div>
             <div class="grp">
               <label>Tên tệp <input type="text" id="saveName" value="sword_3hits_final.json"></label>
@@ -183,12 +184,14 @@
         <button id="btnDelKf">✕ KF</button>
         <button data-act="copy" title="Copy pose khung này (Ctrl+C)">📋 Copy</button>
         <button data-act="paste" title="Paste pose + lưu keyframe (Ctrl+V)">📌 Paste</button>
+        <button id="btnPasteIdle" title="Dán dáng đứng chuẩn bị đánh (khung đầu của Idle) vào khung này, cả người">🧍 Dán Idle</button>
         <button data-act="markA" title="Lấy khung hiện tại làm mốc A">Mốc A</button>
         <button data-act="markB" title="Mốc B (hoặc Shift+Click khung)">Mốc B</button>
         <button data-act="tween" class="primary" title="Tween giữa A ↔ B">✨ Tween</button>
         <button id="btnPlayAB" title="Phát lặp riêng đoạn A – B để soi nhịp">▶ Phát A–B</button>
         <button id="btnPace" title="Mở đồ thị nhịp: đoạn nào nhanh, đoạn nào chậm">⏱ Nhịp</button>
-        <button id="btnOnion" title="Bóng mờ của khung trước (xanh) và sau (đỏ)">👥 Bóng mờ</button>
+        <button id="btnOnion" title="Bóng mờ trước (xanh) và sau (đỏ): bấm để đổi Tắt → khung ±1 → keyframe kề">👥 Bóng mờ</button>
+        <button id="btnCombo" title="Nối các đòn lẻ của vũ khí này thành clip combo: cắt thu thế của đòn trước, chỉ đòn cuối về idle">🔗 Ghép combo</button>
         <span class="seg"><button id="btnPrevF" title="Lùi một khung (←)">◀ Khung</button><button id="btnNextF" title="Tới một khung (→)">Khung ▶</button></span>
       </div>
       <div class="tl-row" id="stripRow">
@@ -215,20 +218,20 @@
     </div>
 
     <div class="tabpane on" id="tab-joint">
-      <div class="btnrow toggles" id="svgJointMode"><span class="lbl">Bấm chấm khớp:</span><button data-jm="fk" class="on">⟳ Xoay FK</button><button data-jm="ik">↔ Dời IK khớp</button></div>
-      <svg id="bodySvg" viewBox="0 0 200 290" aria-label="Sơ đồ thân người"></svg>
-      <label class="row">Chọn xương <select id="boneSelect"></select></label>
       <div class="objbox">
         <h4 id="objTitle">Đối tượng: Chưa chọn</h4>
         <div class="btnrow toggles" id="modeSwitch">
           <button id="btnModeIK" data-m="ik">↔ Dời IK</button><button id="btnModeFK" data-m="fk">⟳ Xoay FK</button>
         </div>
         <p class="hint" id="objNote"></p>
-        <div class="subh">Dời (mét)</div><div id="posSliders"></div>
+        <div id="posBox"><div class="subh">Dời (mét)</div><div id="posSliders"></div></div>
         <div class="subh">Xoay (độ)</div><div id="rotSliders"></div>
         <label class="chk"><input type="checkbox" id="chkLimits" checked> Giới hạn giải phẫu</label>
         <label class="chk"><input type="checkbox" id="chkPelvisLegIK" checked> Chân tự chùng/thẳng theo hông</label>
       </div>
+      <div class="btnrow toggles" id="svgJointMode"><span class="lbl">Bấm chấm khớp:</span><button data-jm="fk" class="on">⟳ Xoay FK</button><button data-jm="ik">↔ Dời IK khớp</button></div>
+      <svg id="bodySvg" viewBox="0 0 200 290" aria-label="Sơ đồ thân người"></svg>
+      <label class="row">Chọn xương <select id="boneSelect"></select></label>
       <div class="btnrow">
         <button id="btnWholeBody2">🚶 Dời cả người (giữ nguyên chi)</button>
         <button id="btnGroundBody2">⤓ Đặt chạm sàn (cả người)</button>
@@ -317,7 +320,7 @@
     <div class="tabpane" id="tab-weapon">
       <h4>Vũ khí của clip</h4>
       <div class="btnrow toggles" id="wpKind">
-        <button data-k="kiem">Kiếm</button><button data-k="dao">Đao</button><button data-k="thuong">Thương</button><button data-k="none">Không</button>
+        <button data-k="kiem">Kiếm</button><button data-k="dao">Đao</button><button data-k="thuong">Thương</button><button data-k="daikiem">Đại kiếm</button><button data-k="none">Không</button>
       </div>
       <h4>Bám vào</h4>
       <div class="btnrow toggles" id="wpAttach">
@@ -330,6 +333,7 @@
       <div class="btnrow">
         <button id="lockBoth">🔒 Khóa CẢ 2 TAY</button><button id="unlockBoth">🔓 Mở khóa 2 tay</button>
       </div>
+      <p class="hint">Chọn vũ khí rồi kéo <b>vòng xanh</b> quanh thân vũ khí để lật ngửa / úp: cẳng tay và bắp tay tự xoay theo.</p>
       <div id="weaponSliders"></div>
       <div class="btnrow">
         <button id="btnSelWeapon">Chọn Gizmo vũ khí</button>
@@ -391,7 +395,7 @@
       <p class="hint">Bạn cũng có thể bấm nút <b>🎬 Video</b> ngay trên thanh trên cùng bất cứ lúc nào.</p>
 
       <h4>Onion Skinning</h4>
-      <label class="chk"><input type="checkbox" id="onionOn"> Bóng trước (xanh) / sau (đỏ)</label>
+      <label class="row">Bóng trước (xanh) / sau (đỏ) <select id="onionMode"><option value="off">Tắt</option><option value="near">Khung liền kề (±1)</option><option value="key">Keyframe kề</option></select></label>
 
       <h4>VFX của chế độ Silhouette</h4>
       <label class="row">Hệ <select id="vfxSys"></select></label>

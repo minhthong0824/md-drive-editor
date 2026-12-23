@@ -227,36 +227,46 @@ export function deleteKeyframe(clip, frame) {
 
 /** 'startup' | 'active' | 'recovery'; null nếu clip không có landmarks. */
 export function getAttackPhase(clip, frame) {
-  const l = clip.landmarks;
+  const l = clip.segments?.find((s) => frame >= s.start && frame <= s.end) || clip.landmarks; // clip combo: mỗi đòn một đoạn
   if (!l) return null;
   if (frame < l.activeStart) return 'startup';
   if (frame <= l.activeEnd) return 'active';
   return 'recovery';
 }
 
-// ---------- khung đòn 60Hz (Assets/StreamingAssets/packs/core/data/moves/{kiem,dao,thuong}.json) ----------
+// ---------- khung đòn 60Hz: 3 pha (docs/thiet-ke/khung-don-danh.md) ----------
+// Luật trong game (packs/core/data/moves/*.json) ghi startup / active / recovery, đòn chạm ở khung startup + 1.
+// Clip chia theo mắt nhìn: VÀO THẾ (tay lóe sáng) → ĐÁNH (vệt sáng, khung cuối = khung chạm) → THU THẾ (về idle; bị cắt khi có đòn nối).
+export const MIN_STARTUP = 13; // khung lấy đà của đòn quái: báo trước 0,27 giây ở tốc độ trận 80%
+export function attackPhases(startup, active, recovery) {
+  const s = Math.max(MIN_STARTUP, startup);
+  const strike = Math.min(6, Math.round(s * 0.4)) + 1; // cùng công thức `swing` với MoveAnimSync2D.EvaluateAttack
+  return { windup: s + 1 - strike, strike, recover: active - 1 + recovery };
+}
 const MOVE = (moveId, label, weapon, startup, active, recovery) => {
-  const totalFrames = startup + active + recovery;
+  const { windup, strike, recover } = attackPhases(startup, active, recovery);
+  const totalFrames = windup + strike + recover;
   return {
     moveId, label, weapon, fps: 60, startup, active, recovery, totalFrames,
-    landmarks: { startupEnd: startup - 1, activeStart: startup, activeEnd: startup + active - 1, recoveryEnd: totalFrames - 1 },
+    landmarks: { startupEnd: windup - 1, activeStart: windup, activeEnd: windup + strike - 1, recoveryEnd: totalFrames - 1 },
   };
 };
-export const MOVE_FRAME_SPECS = {
-  Sword_Combo1: MOVE('core:f_kiem_1', 'Kiếm Đòn 1', 'kiem', 8, 3, 13),
-  Sword_Combo2: MOVE('core:f_kiem_2', 'Kiếm Đòn 2', 'kiem', 9, 3, 15),
-  Sword_Combo3: MOVE('core:f_kiem_3', 'Kiếm Đòn 3', 'kiem', 10, 3, 16),
-  Sword_Combo4: MOVE('core:f_kiem_4', 'Kiếm Đòn 4', 'kiem', 12, 4, 22),
-  Sword_Plunge: MOVE('core:f_kiem_bo', 'Kiếm Bổ xuống', 'kiem', 14, 4, 22),
-  Sword_Launch: MOVE('core:f_kiem_hat', 'Kiếm Hất tung', 'kiem', 10, 4, 22),
-  Sword_Air: MOVE('core:f_kiem_nhay', 'Kiếm Đánh trên không', 'kiem', 7, 4, 14),
-  Saber_Combo1: MOVE('core:f_dao_1', 'Đao Đòn 1', 'dao', 13, 4, 18),
-  Saber_Combo2: MOVE('core:f_dao_2', 'Đao Đòn 2', 'dao', 14, 4, 20),
-  Saber_Combo3: MOVE('core:f_dao_3', 'Đao Đòn 3', 'dao', 17, 5, 26),
-  Spear_Combo1: MOVE('core:f_thuong_1', 'Thương Đòn 1', 'thuong', 9, 3, 14),
-  Spear_Combo2: MOVE('core:f_thuong_2', 'Thương Đòn 2', 'thuong', 11, 4, 16),
-  Spear_Combo3: MOVE('core:f_thuong_3', 'Thương Đòn 3', 'thuong', 12, 4, 22),
-};
+/** Mọi đòn cần làm hoạt ảnh. Tên clip = mã đòn trong game bỏ "core:". Quyền, đại kiếm: khung theo docs/thiet-ke/vu-khi-uu-khuyet.md 3.3. */
+export const ATTACK_SPECS = Object.fromEntries([
+  ['kiem_1', 'Kiếm Đòn 1', 'kiem', 8, 3, 13], ['kiem_2', 'Kiếm Đòn 2', 'kiem', 9, 3, 15], ['kiem_3', 'Kiếm Đòn 3', 'kiem', 10, 3, 16], ['kiem_4', 'Kiếm Đòn 4', 'kiem', 12, 4, 22],
+  ['kiem_bo', 'Kiếm Bổ xuống', 'kiem', 14, 4, 22], ['kiem_hat', 'Kiếm Hất tung', 'kiem', 10, 4, 22], ['kiem_nhay', 'Kiếm Đánh trên không', 'kiem', 7, 4, 14],
+  ['dao_1', 'Đao Đòn 1', 'dao', 13, 4, 18], ['dao_2', 'Đao Đòn 2', 'dao', 14, 4, 20], ['dao_3', 'Đao Đòn 3', 'dao', 17, 5, 26],
+  ['thuong_1', 'Thương Đòn 1', 'thuong', 9, 3, 14], ['thuong_2', 'Thương Đòn 2', 'thuong', 11, 4, 16], ['thuong_3', 'Thương Đòn 3', 'thuong', 12, 4, 22],
+  ['quyen_1', 'Quyền Đòn 1', 'none', 5, 2, 9], ['quyen_2', 'Quyền Đòn 2', 'none', 6, 2, 10], ['quyen_3', 'Quyền Đòn 3', 'none', 7, 3, 11], ['quyen_4', 'Quyền Đòn 4', 'none', 8, 3, 13], ['quyen_5', 'Quyền Đòn 5', 'none', 10, 4, 18],
+  ['daikiem_1', 'Đại kiếm Đòn 1', 'daikiem', 18, 5, 28], ['daikiem_2', 'Đại kiếm Đòn 2', 'daikiem', 20, 5, 30], ['daikiem_3', 'Đại kiếm Đòn 3', 'daikiem', 24, 6, 36],
+].map(([id, ...a]) => [`f_${id}`, MOVE(`core:f_${id}`, ...a)]));
+/** Chuỗi đòn của từng vũ khí: ghép combo và Chơi thử cùng dùng. */
+export const COMBO_CLIPS = Object.fromEntries(['kiem', 'dao', 'thuong', 'quyen', 'daikiem'].map((w) => [w, Object.keys(ATTACK_SPECS).filter((n) => new RegExp(`^f_${w}_[0-9]$`).test(n))]));
+/** Vũ khí của chuỗi chứa clip này ('f_dao_2', 'f_dao_combo' → 'dao'); null nếu không thuộc chuỗi nào. */
+export const comboOf = (name) => { const w = /^f_([a-z]+)_(?:[0-9]|combo)$/.exec(name)?.[1]; return COMBO_CLIPS[w] ? w : null; };
+
+const OLD_NAMES = { Sword_Combo1: 'kiem_1', Sword_Combo2: 'kiem_2', Sword_Combo3: 'kiem_3', Sword_Combo4: 'kiem_4', Sword_Plunge: 'kiem_bo', Sword_Launch: 'kiem_hat', Sword_Air: 'kiem_nhay', Saber_Combo1: 'dao_1', Saber_Combo2: 'dao_2', Saber_Combo3: 'dao_3', Spear_Combo1: 'thuong_1', Spear_Combo2: 'thuong_2', Spear_Combo3: 'thuong_3' };
+export const MOVE_FRAME_SPECS = { ...ATTACK_SPECS, ...Object.fromEntries(Object.entries(OLD_NAMES).map(([o, n]) => [o, ATTACK_SPECS[`f_${n}`]])) };
 export const getMoveFrameSpec = (clipName) => MOVE_FRAME_SPECS[clipName] || null;
 
 /**
@@ -372,6 +382,8 @@ export const HAND_PRESETS = {
   },
 };
 
+HAND_PRESETS.daikiem = { ...HAND_PRESETS.kiem, label: 'Cầm đại kiếm' };
+
 // Dáng nắm trước vòng 168 (4 ngón trỏ → út): chỉ để nhận ra trong clip cũ rồi thay bằng dáng mới.
 const OLD_GRIPS = { fist: [[90, 100, 70], [92, 102, 72], [94, 104, 74], [95, 105, 75]], kiem: [[70, 90, 55], [78, 95, 60], [82, 98, 62], [86, 100, 64]], dao: [[65, 85, 50], [72, 90, 55], [78, 94, 58], [82, 96, 60]], thuong: [[60, 80, 45], [65, 85, 50], [70, 88, 52], [72, 90, 55]] };
 const OLD_FINGERS = ['index', 'middle', 'ring', 'pinky'];
@@ -380,6 +392,8 @@ function quatXYZ(x, y, z) { // qx·qy·qz, cùng thứ tự Euler 'XYZ' của th
   const [s1, s2, s3] = [a, b, c].map(Math.sin); const [c1, c2, c3] = [a, b, c].map(Math.cos);
   return [s1 * c2 * c3 + c1 * s2 * s3, c1 * s2 * c3 - s1 * c2 * s3, c1 * c2 * s3 + s1 * s2 * c3, c1 * c2 * c3 - s1 * s2 * s3];
 }
+/** Vũ khí cầm tay phải (có dáng nắm riêng). */
+export const ARMED = ['kiem', 'dao', 'thuong', 'daikiem'];
 /** 15 góc ngón (delta [x,y,z,w]) của một dáng tay: { 'index.01.R': [...], ... }. */
 export function handPresetQuats(presetId, side, k = 1) {
   const sg = HAND_SIDE_SIGN[side]; const out = {};
@@ -389,7 +403,7 @@ export function handPresetQuats(presetId, side, k = 1) {
 /** Thay dáng nắm cũ trong clip bằng dáng mới (sửa trực tiếp); tay phải cầm vũ khí mà clip không có khóa ngón thì gắn luôn dáng cầm. Chạy lại không đổi gì. Trả số khung đã đổi. */
 export function regripClip(clip) {
   let n = 0;
-  const armed = !!OLD_GRIPS[clip.weapon];
+  const armed = ARMED.includes(clip.weapon);
   const noFingers = !clip.keyframes.some((k) => Object.keys(k.bones).some((b) => /^(?:thumb|index|middle|ring|pinky)[.]\d+[.]R$/.test(b)));
   for (const k of clip.keyframes) {
     for (const side of ['R', 'L']) {

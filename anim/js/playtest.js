@@ -1,19 +1,14 @@
 // Chơi thử thời gian thực: máy trạng thái idle/run/jump/guard/dodge/attack/skill chạy trên clip đang chỉnh.
 import * as THREE from 'three';
 import { sampleClipPose, blendPoses } from './tween_engine.js';
-import { getAttackPhase } from './clip_schema.js';
+import { getAttackPhase, COMBO_CLIPS as COMBOS } from './clip_schema.js';
 
-const COMBOS = {
-  kiem: ['Sword_Combo1', 'Sword_Combo2', 'Sword_Combo3'],
-  dao: ['Saber_Combo1', 'Saber_Combo2', 'Saber_Combo3'],
-  thuong: ['Spear_Combo1', 'Spear_Combo2'],
-};
 const SKILL = 'Sword_Plunge';
 const KEYS = {
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
   KeyW: 'jump', Space: 'jump', ArrowUp: 'jump', KeyJ: 'attack', KeyU: 'skill', KeyK: 'guard', KeyL: 'dodge',
 };
-const WEAPON_KEYS = { Digit1: 'kiem', Digit2: 'dao', Digit3: 'thuong' };
+const WEAPON_KEYS = { Digit1: 'kiem', Digit2: 'dao', Digit3: 'thuong', Digit4: 'quyen', Digit5: 'daikiem' };
 const EDGE = new Set(['jump', 'attack', 'skill', 'dodge']);
 const JUMP_V = 4.4;
 const GRAV = 12;

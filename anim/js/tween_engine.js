@@ -163,6 +163,44 @@ export function generateTweenFrames(clip, frameA, frameB, count, easing = 'easeI
   return clip;
 }
 
+/**
+ * Clip khung của một đòn (spec = ATTACK_SPECS[...]): keyframe ở khung đầu, cuối VÀO THẾ, khung chạm, khung cuối (về idle).
+ * Có src (clip cũ đã có động tác) thì lấy dáng theo mốc của src và thêm vài khung giữa; không thì mọi khóa là dáng idle để tự tạo.
+ */
+export function attackTemplate(name, spec, idle, src = null) {
+  const { activeStart, activeEnd: hit } = spec.landmarks;
+  const wound = activeStart - 1; // khung vung hết đà, tay lóe sáng
+  const last = spec.totalFrames - 1;
+  const c = { name, weapon: spec.weapon, fps: spec.fps, totalFrames: spec.totalFrames, loop: false, moveId: spec.moveId, landmarks: { ...spec.landmarks }, keyframes: [] };
+  const l = src?.landmarks;
+  const put = (f, srcF, easing) => upsertKeyframe(c, l ? sampleClipPose(src, srcF) : idle, Math.round(f), easing);
+  put(0, 0, l ? 'linear' : 'easeOut');
+  if (l) put(wound / 2, l.activeStart / 2, 'linear');
+  put(wound, l?.activeStart, l ? 'linear' : 'easeIn');
+  if (l) for (let f = wound + 2; f < hit; f += 2) put(f, l.activeStart + ((f - wound) / (hit - wound)) * (l.activeEnd - l.activeStart), 'linear');
+  put(hit, l?.activeEnd, l ? 'easeOut' : 'easeInOut');
+  if (l) put(hit + (last - hit) * 0.4, src.totalFrames - 1, 'easeInOut');
+  upsertKeyframe(c, idle, last, 'linear');
+  return c;
+}
+
+/** Nối các đòn thành một clip: đòn sau bắt đầu ngay sau khung chạm của đòn trước (cắt đoạn thu thế), chỉ đòn cuối giữ thu thế về idle. */
+export function composeCombo(clips, name) {
+  const out = { ...cloneClip(clips[0]), name, loop: false, keyframes: [], segments: [] };
+  delete out.moveId; delete out.landmarks;
+  let at = 0;
+  clips.forEach((c, i) => {
+    const end = i < clips.length - 1 ? c.landmarks.activeEnd : c.totalFrames - 1;
+    for (const k of c.keyframes) if (k.frame <= end) upsertKeyframe(out, k, at + k.frame, k.easing);
+    // khung cắt chưa có khóa thì lấy mẫu, để đường nội suy không chạy lẫn sang đòn sau
+    if (!c.keyframes.some((k) => k.frame === end)) upsertKeyframe(out, sampleClipPose(c, end), at + end, 'linear');
+    out.segments.push({ start: at, end: at + end, activeStart: at + c.landmarks.activeStart, activeEnd: at + c.landmarks.activeEnd });
+    at += end + 1;
+  });
+  out.totalFrames = at;
+  return out;
+}
+
 /** Chỉ đổi nhịp đoạn A → B: giữ nguyên đường đi và mọi dáng đang có, chỉ dời thời điểm. Sửa trực tiếp clip. */
 export function repaceFrames(clip, frameA, frameB, easing) {
   if (frameB < frameA) [frameA, frameB] = [frameB, frameA];

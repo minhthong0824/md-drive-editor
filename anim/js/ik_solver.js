@@ -251,6 +251,116 @@ export function dragSpineBoneIK(rig, boneName, targetWorldPos, anchors, lockPelv
   return res;
 }
 
+// ---------- Dời khớp bất kỳ ----------
+
+/** Khuỷu / gối: bàn tay / bàn chân đứng yên, chỉ khuỷu / gối dời. */
+const HINGE_RE = /^(forearm|shin)[.]([LR])$/;
+/** Chuỗi xương xoay theo khi kéo đầu xương `bn` (gần đầu kéo nhất đứng trước). */
+function dragChain(bn) {
+  const f = /^(thumb|index|middle|ring|pinky)[.]0(\d)[.]([LR])$/.exec(bn);
+  if (f) return Array.from({ length: +f[2] }, (_, i) => `${f[1]}.0${+f[2] - i}.${f[3]}`);
+  const toe = /^toe[.]([LR])$/.exec(bn);
+  if (toe) return [bn, `foot.${toe[1]}`];
+  const n = ['spine.004', 'spine.005', 'spine.006'].indexOf(bn);
+  return n >= 0 ? ['spine.004', 'spine.005', 'spine.006'].slice(0, n + 1).reverse() : [bn];
+}
+/** Điểm cầm khi dời: khớp (cột sống, khuỷu, gối) hoặc đầu mút xương (đầu, cổ, vai, mũi chân, ngón tay). */
+export const ikPoint = (rig, bn) => (SPINE_CHAIN.includes(bn) || HINGE_RE.test(bn) ? rig.getBoneWorldPosition(bn) : rig.getBoneTailWorldPosition(bn));
+
+/** Kéo ikPoint(bn) tới targetWorldPos; mọi góc vẫn kẹp BONE_LIMITS. */
+export function dragJointIK(rig, bn, targetWorldPos, anchors, lockPelvis = false) {
+  if (SPINE_CHAIN.includes(bn)) { dragSpineBoneIK(rig, bn, targetWorldPos, anchors, lockPelvis); return; }
+  const h = HINGE_RE.exec(bn);
+  if (h) {
+    const id = `${h[1] === 'forearm' ? 'arm' : 'leg'}.${h[2]}`;
+    const end = rig.getBoneWorldPosition(IK_CHAINS[id].end);
+    const mid = rig.getBoneWorldPosition(IK_CHAINS[id].upper).add(end).multiplyScalar(0.5);
+    solveTwoBoneIK(rig, id, end, { keepEndWorldQuat: true, poleWorld: targetWorldPos.clone().sub(mid) });
+    return;
+  }
+  const chain = dragChain(bn);
+  for (let it = 0; it < 8; it++) {
+    for (const j of chain) {
+      const pivot = rig.getBoneWorldPosition(j);
+      const e = rig.getBoneTailWorldPosition(bn).sub(pivot);
+      const t = targetWorldPos.clone().sub(pivot);
+      if (e.lengthSq() < 1e-10 || t.lengthSq() < 1e-10) continue;
+      const q = new THREE.Quaternion().setFromUnitVectors(e.normalize(), t.normalize());
+      rig.applyWorldDeltaToBone(j, new THREE.Quaternion().slerp(q, chain.length > 1 ? 0.5 : 1)); // nửa bước: cong đều các đốt
+    }
+  }
+}
+
+/** Xương kế tiếp trong chi: đầu mút dùng để đo độ dài và hướng khi vẽ chi. */
+const NEXT = Object.fromEntries(Object.values(IK_CHAINS).flatMap((c) => [[c.upper, c.lower], [c.lower, c.end]]));
+const limbTip = (rig, bn) => (NEXT[bn] ? rig.getBoneWorldPosition(NEXT[bn]) : rig.getBoneTailWorldPosition(bn));
+
+/**
+ * Vẽ chi: xoay xương bn theo nét v (world, trên mặt phẳng song song màn hình, gốc ở khớp). Nét ngắn hơn xương = xương chĩa theo chiều sâu
+ * (giữ phía đang chĩa). Vẽ từ vai / háng dài quá 1,5 lần xương trên = cả chi tới cuối nét. Trả độ lệch hướng còn lại (độ).
+ */
+export function drawBone(rig, bn, v, viewDir) {
+  const J = rig.getBoneWorldPosition(bn);
+  const dir0 = limbTip(rig, bn).sub(J);
+  const len = dir0.length();
+  const L = v.length();
+  if (len < 1e-5 || L < 1e-5) return 0;
+  const id = Object.keys(IK_CHAINS).find((k) => IK_CHAINS[k].upper === bn || IK_CHAINS[k].lower === bn);
+  const ch = IK_CHAINS[id];
+  const flat = v.clone().divideScalar(L);
+  if (ch && bn === ch.upper && L > len * 1.5) {
+    const twist = rig.getBoneDeltaQuat(ch.lowerTwist);
+    const elbow = rig.getBoneWorldPosition(ch.lower).sub(J);
+    solveTwoBoneIK(rig, id, J.clone().add(v), { poleWorld: elbow.addScaledVector(flat, -elbow.dot(flat)).lengthSq() > 1e-4 ? elbow : undefined });
+    rig.setBoneDeltaQuat(ch.lowerTwist, twist, true);
+    return THREE.MathUtils.radToDeg(rig.getBoneWorldPosition(ch.end).sub(J).angleTo(v));
+  }
+  const r = Math.min(1, L / (len * 0.85)); // nét từ 85% độ dài xương trở lên coi như nằm ngang màn hình
+  const d = flat.multiplyScalar(r).addScaledVector(viewDir, (dir0.dot(viewDir) > 0.02 * len ? 1 : -1) * Math.sqrt(1 - r * r)).normalize();
+  if (ch && bn === ch.lower) { // khuỷu / gối là bản lề: xương trên tự vặn để xương dưới chĩa đúng hướng, khớp đứng yên
+    const twist = rig.getBoneDeltaQuat(ch.lowerTwist);
+    solveTwoBoneIK(rig, id, J.clone().addScaledVector(d, len), { poleWorld: J.clone().sub(rig.getBoneWorldPosition(ch.upper)) });
+    rig.setBoneDeltaQuat(ch.lowerTwist, twist, true);
+  } else rig.applyWorldDeltaToBone(bn, new THREE.Quaternion().setFromUnitVectors(dir0.normalize(), d));
+  return THREE.MathUtils.radToDeg(limbTip(rig, bn).sub(rig.getBoneWorldPosition(bn)).angleTo(d));
+}
+
+/**
+ * Xoay vũ khí quanh thân nó một góc (rad) từ dáng đang có trên rig: bàn tay khóa giữ chỗ nắm, cẳng tay lật và khuỷu xoay quanh trục vai - cổ tay
+ * để chia góc. W = { position, quaternion } của vũ khí; near = góc khuỷu (độ) của lần trước, chỉ dò quanh đó để tay không nhảy dáng.
+ * Tay duỗi hết tầm thì chỗ nắm được trôi vài cm, hướng thân vũ khí vẫn giữ. Trả { ok, deg }; ok = false khi cổ tay hết tầm lật.
+ */
+export function rollWeaponWithArm(rig, side, W, lock, angle, near = 0) {
+  const id = `arm.${side}`;
+  const ch = IK_CHAINS[id];
+  const tq = W.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle));
+  const tPos = lock.posInWeapon.clone().applyQuaternion(tq).add(W.position);
+  const hq = tq.clone().multiply(lock.rotInWeapon);
+  const A = rig.getBoneWorldPosition(ch.upper);
+  const axis = tPos.clone().sub(A).normalize();
+  const pole0 = rig.getBoneWorldPosition(ch.lower).sub(A);
+  const h0 = rig.getBoneDeltaQuat(ch.end);
+  const over0 = THREE.MathUtils.radToDeg(h0.angleTo(rig.clampBoneDeltaQuat(ch.end, h0))); // dáng người dùng đặt có thể đã quá giới hạn cổ tay
+  const solve = (deg) => {
+    solveTwoBoneIK(rig, id, tPos, { poleWorld: pole0.clone().applyAxisAngle(axis, THREE.MathUtils.degToRad(deg)) });
+    return setHandWorldQuat(rig, side, hq);
+  };
+  let best = null;
+  const scan = (from, to, step) => {
+    for (let deg = Math.max(-90, from); deg <= Math.min(90, to); deg += step) {
+      const err = solve(deg);
+      const off = rig.getBoneWorldPosition(ch.end).distanceTo(tPos);
+      const cost = err * err + (off * 200) ** 2 + (rig.getBoneEulerDeg(ch.lowerTwist)[1] / 60) ** 2 + (deg / 60) ** 2;
+      if (!best || cost < best.cost) best = { deg, cost, err };
+    }
+  };
+  scan(near - 15, near + 15, 5);
+  if (best.err >= over0 + 8) scan(-90, 90, 15);
+  solve(best.deg);
+  rig.setBoneWorldQuaternion(ch.end, hq, true); // phần cổ tay lố vài độ vẫn giữ, để thân vũ khí không lệch hướng
+  return { ok: best.err < over0 + 8, deg: best.deg };
+}
+
 // ---------- Khóa tay ↔ vũ khí chiều Tay → Vũ khí ----------
 
 /** Vũ khí suy từ tay lái đã khóa: qW = qHand·inv(rotInWeapon), pW = pHand − qW·posInWeapon. */

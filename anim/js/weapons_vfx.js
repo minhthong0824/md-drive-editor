@@ -99,11 +99,26 @@ function makeThuong() {
   return g;
 }
 
+/** Đại kiếm 2 tay: cán dài đủ hai bàn tay (tay phải sát chắn tay, tay trái ở đuôi), lưỡi rộng và dài hơn kiếm. */
+function makeDaiKiem() {
+  const g = new THREE.Group();
+  g.add(cyl(0.018, 0.018, 0.42, -0.125, M.leather())); // cán -0.335 .. 0.085
+  const pom = new THREE.Mesh(new THREE.SphereGeometry(0.036, 16, 12), M.gold());
+  pom.position.y = -0.36;
+  g.add(pom);
+  g.add(box(0.036, 0.034, 0.36, 0.1, M.gold()));
+  const B0 = 0.1;
+  g.add(new THREE.Mesh(plate([[-0.055, B0], [0.055, B0], [0.05, 1.38], [0, 1.55], [-0.05, 1.38]], 0.014), M.steel()));
+  g.add(new THREE.Mesh(plate([[-0.014, B0], [0.014, B0], [0.01, 1.4], [-0.01, 1.4]], 0.03), M.edge()));
+  g.userData = { kind: 'daikiem', length: 1.55, bladeFrom: 0.12 };
+  return g;
+}
+
 export const WEAPON_KINDS = [
-  { id: 'kiem', label: 'Kiếm' }, { id: 'dao', label: 'Đao' }, { id: 'thuong', label: 'Thương' }, { id: 'none', label: 'Không' },
+  { id: 'kiem', label: 'Kiếm' }, { id: 'dao', label: 'Đao' }, { id: 'thuong', label: 'Thương' }, { id: 'daikiem', label: 'Đại kiếm' }, { id: 'none', label: 'Không' },
 ];
 export function createWeapons() {
-  const w = { kiem: makeKiem(), dao: makeDao(), thuong: makeThuong() };
+  const w = { kiem: makeKiem(), dao: makeDao(), thuong: makeThuong(), daikiem: makeDaiKiem() };
   for (const o of Object.values(w)) { o.visible = false; o.matrixAutoUpdate = true; }
   return w;
 }
@@ -395,24 +410,34 @@ export class OnionSkinManager {
       root.traverse((o) => { if (o.isMesh) { o.material = m; o.frustumCulled = false; o.renderOrder = 5; } });
       root.visible = false;
       scene.add(root);
-      return { root, rig: new NguoiRigController(root, rigMeta) };
+      const weapons = createWeapons(); // bóng của vũ khí, để cân cả đường kiếm
+      for (const w of Object.values(weapons)) { w.traverse((o) => { if (o.isMesh) { o.material = m; o.renderOrder = 5; } }); scene.add(w); }
+      return { root, weapons, rig: new NguoiRigController(root, rigMeta) };
     });
     this.enabled = false;
   }
 
-  setEnabled(v) { this.enabled = v; if (!v) this.ghosts.forEach((g) => { g.root.visible = false; }); }
+  setEnabled(v) { this.enabled = v; if (!v) this.ghosts.forEach((g) => this._show(g, false)); }
+  _show(g, on, kind) { g.root.visible = on; for (const [k, w] of Object.entries(g.weapons)) w.visible = on && k === kind; }
+  dispose(scene) { this.ghosts.forEach((g) => { scene.remove(g.root); Object.values(g.weapons).forEach((w) => scene.remove(w)); }); }
 
-  update(clip, frame, step = 1) {
+  /** byKey = true: bóng của hai keyframe gần nhất hai bên; false: khung liền trước / sau. */
+  update(clip, frame, byKey = false) {
     if (!this.enabled || !clip) return;
-    [frame - step, frame + step].forEach((f, i) => {
+    const ks = clip.keyframes.map((k) => k.frame);
+    const pair = byKey ? [Math.max(-1, ...ks.filter((f) => f < frame)), ks.find((f) => f > frame) ?? clip.totalFrames] : [frame - 1, frame + 1];
+    pair.forEach((f, i) => {
       const g = this.ghosts[i];
       const ok = f >= 0 && f <= clip.totalFrames - 1;
-      g.root.visible = ok;
+      this._show(g, ok, clip.weapon);
       if (!ok) return;
       g.root.position.copy(this.src.position);
       g.root.quaternion.copy(this.src.quaternion);
       g.root.scale.copy(this.src.scale);
-      g.rig.applyPose(sampleClipPose(clip, f));
+      const pose = sampleClipPose(clip, f);
+      g.rig.applyPose(pose);
+      const w = g.weapons[clip.weapon];
+      if (w) { const t = g.rig.computeWeaponWorldTransform(pose.weapon); w.position.copy(t.position); w.quaternion.copy(t.quaternion); }
     });
   }
 }

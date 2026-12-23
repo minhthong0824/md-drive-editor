@@ -5,15 +5,16 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   EDITABLE_BONES, BONE_GROUPS, FINGERS, MOVE_FRAME_SPECS, SEGMENT_TO_IK_CHAIN, createEmptyClip, createEmptyPose, normalizeClipDoc,
-  upsertKeyframe, deleteKeyframe, getKeyframeAt, getAttackPhase, getBoneLimits, getMoveFrameSpec, retimeClipToSpec, regripClip,
+  upsertKeyframe, deleteKeyframe, getKeyframeAt, getAttackPhase, getBoneLimits, retimeClipToSpec, regripClip,
+  ATTACK_SPECS, COMBO_CLIPS, ARMED, comboOf,
 } from './clip_schema.js';
 import { NguoiRigController, LOWER_BONE_RE } from './rig_math.js';
 import {
   solveTwoBoneIK, IK_CHAINS, snapFeetToFloor, applyPinnedLimbs, captureWeaponHandLock, solveWeaponLockedHands, captureFootAnchors,
-  movePelvisWithLegIK, dragSpineBoneIK, syncWeaponAndSecondaryHandFromDriver, computeWeaponFromLockedHand, checkFloorContacts, groundLimbToFloor, clampTargetAboveFloor,
+  movePelvisWithLegIK, dragJointIK, ikPoint, drawBone, rollWeaponWithArm, syncWeaponAndSecondaryHandFromDriver, computeWeaponFromLockedHand, checkFloorContacts, groundLimbToFloor, clampTargetAboveFloor,
 } from './ik_solver.js';
 import {
-  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, strikeKeys, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, repaceFrames, paceEase, paceOf, EASINGS,
+  sampleClipPose, generateArcTweenFrames, computeArcPreviewPoints, strikeKeys, ARC_OPTIONS, bridgeClipsSmooth, simplifyKeyframes, HistoryStack, EASING_OPTIONS, attackTemplate, composeCombo, repaceFrames, paceEase, paceOf, EASINGS,
 } from './tween_engine.js';
 import {
   createWeapons, createCharacterMaterials, VFX_SYSTEMS, SkeletonOverlay, SlashTrail, OnionSkinManager, pickBoneFromMesh,
@@ -28,7 +29,7 @@ const Q = THREE.Quaternion;
 const D2R = THREE.MathUtils.degToRad;
 const R2D = THREE.MathUtils.radToDeg;
 const defaultWeapon = () => ({ attach: 'hand.R', pos: [0, 0, 0], rot: [0, 0, 0, 1] });
-const WEAPON_NAMES = { kiem: 'Kiếm', dao: 'Đao', thuong: 'Thương', none: 'Không' };
+const WEAPON_NAMES = { kiem: 'Kiếm', dao: 'Đao', thuong: 'Thương', quyen: 'Quyền', daikiem: 'Đại kiếm', none: 'Không' };
 
 // ---------------- trạng thái ----------------
 const S = {
@@ -39,10 +40,10 @@ const S = {
   videos: [], ghostOn: false, model: null,
   touchMode: 'ik', axis: 'xyz', xray: false, altDown: false, xrayLatch: false, hideBones: false, limbBone: {},
   weaponLocks: { R: null, L: null }, manualUnlocked: {}, markA: 0, markB: 1, marks: [], hand: { side: 'R', preset: null },
-  lockLower: true, arcDir: [0, 1, 0], pace: null, split: localStorage.getItem('animSplit') !== '0',
+  draw: false, onion: localStorage.getItem('animOnion') || 'off', lockLower: true, arcDir: [0, 1, 0], pace: null, split: localStorage.getItem('animSplit') !== '0',
 };
 const IK_NAMES = { 'arm.R': 'tay phải', 'arm.L': 'tay trái', 'leg.R': 'chân phải', 'leg.L': 'chân trái' };
-const PHASE_LBL = { startup: '🟡 Chuẩn bị ra đòn (Startup)', active: '🔴 Ra đòn (Active)', recovery: '🟠 Kết thúc đòn (Recovery)' };
+const PHASE_LBL = { startup: '🟡 1. Vào thế (tay lóe sáng)', active: '🔴 2. Đánh (vệt sáng; khung cuối = chạm)', recovery: '🟠 3. Thu thế về idle (bị cắt khi có đòn nối)' };
 const FINGER_RE = /^(thumb|index|middle|ring|pinky)[.]/;
 const limbOf = (bn) => SEGMENT_TO_IK_CHAIN[bn] || null;
 /** Xương ngón / bàn tay -> hand.X để chạm lưới bàn tay vẫn kéo cả tay. */
@@ -235,9 +236,11 @@ const pushHistory = () => { S.history.push({ clips: S.userDoc.clips, clipName: S
 
 function fillClipSelect() {
   const mine = new Set(S.userDoc.clips.map((c) => c.name));
-  const items = [...S.userDoc.clips.map((c) => [c.name, `✎ ${c.name}`]),
-    ...S.baseDoc.clips.filter((c) => !mine.has(c.name)).map((c) => [c.name, c.name])];
-  fillSelect($('#clipSel'), items);
+  const label = (n) => (ATTACK_SPECS[n] ? `${ATTACK_SPECS[n].label} (${n})` : comboOf(n) ? `🔗 Combo ${WEAPON_NAMES[comboOf(n)]} (${n})` : n);
+  const opts = (ns, pre = '') => ns.map((n) => `<option value="${n}">${pre}${label(n)}</option>`).join('');
+  const isAttack = (n) => n.startsWith('f_');
+  $('#clipSel').innerHTML = `<optgroup label="Đòn đánh (khung 3 pha)">${opts([...mine].filter(isAttack))}</optgroup>`
+    + `<optgroup label="Clip khác">${opts([...mine].filter((n) => !isAttack(n)), '✎ ')}${opts(S.baseDoc.clips.map((c) => c.name).filter((n) => !mine.has(n)))}</optgroup>`;
   $('#clipSel').value = S.clipName;
   const names = allNames().map((n) => [n, n]);
   for (const id of ['#brFrom', '#brTo']) { const v = $(id).value; fillSelect($(id), names); if (v && names.some((x) => x[0] === v)) $(id).value = v; }
@@ -320,26 +323,78 @@ function applyFrame() {
   for (const id of Object.keys(S.pins)) if (S.pins[id]) S.pins[id] = rig.getBoneWorldPosition(IK_CHAINS[id].end).clone();
   if (!S.playing) { syncGizmo(); refreshSliders(); }
   syncVideo(clip, f);
-  onion?.update(clip, Math.round(f));
+  updateOnion();
   updateCursor();
 }
 
+const updateOnion = () => onion?.update(curClip(), S.frame, S.onion === 'key');
+function setOnion(mode) {
+  S.onion = mode;
+  localStorage.setItem('animOnion', mode);
+  onion?.setEnabled(mode !== 'off' && S.mode === 'edit');
+  $('#onionMode').value = mode;
+  $('#btnOnion').classList.toggle('on', mode !== 'off');
+  $('#btnOnion').textContent = { off: '👥 Bóng mờ: Tắt', near: '👥 Bóng mờ: khung ±1', key: '👥 Bóng mờ: keyframe kề' }[mode];
+  updateOnion();
+}
+
 /** Dáng sắp ghi; đang khóa eo + chân thì thân dưới lấy lại từ clip (dán dáng, đối xứng, về Idle chỉ đổi thân trên). */
-function poseToStore(clip) {
+function poseToStore(clip, whole) {
   const pose = rig.extractPose(heldWeapon());
-  const out = S.lockLower && clip.keyframes.length ? rig.mergeLower(pose, sampleClipPose(clip, S.frame)) : pose;
+  const out = S.lockLower && !whole && clip.keyframes.length ? rig.mergeLower(pose, sampleClipPose(clip, S.frame)) : pose;
   S.weaponState = structuredClone(out.weapon);
   ensureFreeForLocks();
   placeWeapon(S.weaponState, clip.weapon);
   return out;
 }
 /** Ghi rig hiện tại thành keyframe tại khung đang chọn. */
-function commitEdit() {
+function commitEdit(whole = false) {
   const clip = ownClip();
-  upsertKeyframe(clip, poseToStore(clip), S.frame);
+  upsertKeyframe(clip, poseToStore(clip, whole), S.frame);
   S.dirty = false;
   refreshTimeline();
+  updateOnion();
   pushHistory();
+}
+/** Dáng đứng thủ sẵn sàng đánh = khung đầu của Idle_Loop, tay nắm đúng vũ khí. Đổi dáng trên rig. */
+function idlePose(weapon) {
+  const c = findClip('Idle_Loop');
+  if (!c) return null;
+  const p = sampleClipPose(c, 0);
+  rig.applyPose(p);
+  if (!Object.keys(p.bones).some((n) => FINGER_RE.test(n))) rig.applyHandPreset('both', 'relaxed', 1); // Idle cũ 40 xương không có ngón
+  if (weapon === 'none') rig.applyHandPreset('both', 'fist'); else if (weapon !== c.weapon) rig.applyHandPreset('R', weapon);
+  return rig.extractPose(p.weapon || defaultWeapon());
+}
+/** Dán dáng idle vào khung đang chọn: cả người, kể cả khi đang khóa eo + chân. */
+function pasteIdle() {
+  const p = idlePose(curClip().weapon);
+  if (!p) return toast('Không có clip Idle_Loop', true);
+  S.weaponState = p.weapon;
+  ensureFreeForLocks(); applyPins(); commitEdit(true); syncGizmo(); refreshSliders();
+  toast(`Đã dán dáng idle vào khung ${S.frame}`);
+}
+/** Thêm clip khung cho mọi đòn + combo còn thiếu (không đụng clip đã có). */
+function addAttackTemplates() {
+  if (!findClip('Idle_Loop')) return;
+  const add = (c) => { S.userDoc.clips.push(c); S.originals[c.name] = structuredClone(c); };
+  const has = (n) => S.userDoc.clips.some((c) => c.name === n);
+  for (const [name, spec] of Object.entries(ATTACK_SPECS)) {
+    const old = /^f_kiem_([1-4])$/.exec(name); // combo kiếm người dùng đã sửa: chép dáng sang khung mới
+    if (!has(name)) add(attackTemplate(name, spec, idlePose(spec.weapon), old && findClip(`Sword_Combo${old[1]}`)));
+  }
+  for (const [w, names] of Object.entries(COMBO_CLIPS)) if (!has(`f_${w}_combo`)) add(composeCombo(names.map(findClip), `f_${w}_combo`));
+}
+/** Ghép lại clip combo của vũ khí đang chọn từ các đòn lẻ hiện có. */
+function rebuildCombo() {
+  if (S.dirty) commitEdit();
+  const w = comboOf(S.clipName);
+  if (!w) return toast('Chọn một đòn trong combo (ví dụ Kiếm Đòn 1) rồi bấm lại', true);
+  const out = composeCombo(COMBO_CLIPS[w].map(findClip), `f_${w}_combo`);
+  const i = S.userDoc.clips.findIndex((c) => c.name === out.name);
+  if (i >= 0) S.userDoc.clips[i] = out; else S.userDoc.clips.push(out);
+  selectClip(out.name); pushHistory();
+  toast(`Đã ghép ${COMBO_CLIPS[w].length} đòn thành ${out.name} (Undo nếu đổi ý)`);
 }
 function edited() { S.dirty = true; syncHistoryUi(); }
 
@@ -349,7 +404,7 @@ function selName(sel = S.sel) {
   if (sel.type === 'bone') return EDITABLE_BONES.find((b) => b.name === sel.name)?.label || sel.name;
   if (sel.type === 'body') return S.wholeBody ? 'Cả người (giữ nguyên chi)' : 'Body / Hông';
   if (sel.type === 'weapon') return 'Vũ khí';
-  if (sel.type === 'spineIk') return `Dời cột sống — ${EDITABLE_BONES.find((b) => b.name === sel.name)?.label || sel.name}`;
+  if (sel.type === 'spineIk') return `Dời khớp — ${EDITABLE_BONES.find((b) => b.name === sel.name)?.label || sel.name}`;
   return `Đầu chi IK — ${IK_NAMES[sel.name]}`;
 }
 function syncWholeBodyUi() {
@@ -372,12 +427,19 @@ function setWholeBody(on) {
 }
 /** Đang khóa eo + chân mà chọn hông / chân thì báo và trả true. */
 function lowerLocked(sel) {
-  const lower = sel?.type === 'body' || (sel?.type === 'bone' && LOWER_BONE_RE.test(sel.name)) || (sel?.type === 'ik' && sel.name.startsWith('leg'));
+  const lower = sel?.type === 'body' || ((sel?.type === 'bone' || sel?.type === 'spineIk') && LOWER_BONE_RE.test(sel.name)) || (sel?.type === 'ik' && sel.name.startsWith('leg'));
   if (S.lockLower && lower) toast('Eo + chân đang khóa. Bấm "🔒 Khóa eo + chân" để mở.');
   return S.lockLower && lower;
 }
+function showTab(name) {
+  const b = $(`#ptabs [data-tab="${name}"]`);
+  if (b.classList.contains('on')) return;
+  b.click();
+  $('#panel').scrollTop = 0;
+}
 function select(sel) {
   if (lowerLocked(sel)) sel = null;
+  if (sel) showTab(sel.type === 'weapon' ? 'weapon' : FINGER_RE.test(sel.name || '') ? 'hand' : 'joint');
   if (S.lockLower && sel?.type === 'spineIk' && sel.name === 'spine.001') sel = { type: 'bone', name: sel.name }; // dời eo = dời hông: chỉ còn xoay
   if (sel?.type !== 'body') S.wholeBody = false;
   S.sel = sel;
@@ -411,14 +473,18 @@ function selectIk(id) {
 /** Chạm ống xương / lưới chi: IK kéo đầu chi, hoặc FK nếu đang ở chế độ Xoay. */
 function pickLimb(bn) {
   const id = limbOf(bn);
-  if (id && S.touchMode === 'ik') selectIk(id); else selectBone(bn);
+  if (S.touchMode !== 'ik') selectBone(bn); else if (id) selectIk(id); else selectJointIk(bn);
+}
+/** Dời một khớp: khuỷu / gối dời riêng (bàn tay, bàn chân đứng yên); vai / cổ tay / cổ chân kéo cả chi; còn lại kéo đầu xương. */
+function selectJointIk(bn) {
+  const id = limbOf(bn);
+  if (bn === 'spine') return selectBody();
+  if (id && !/^(forearm|shin)[.][LR]$/.test(bn)) return selectIk(id);
+  select({ type: 'spineIk', name: bn });
 }
 function pickSeg(b) {
   const id = limbOf(b);
-  if (id) return selectIk(id);
-  if (b === 'spine') return selectBody();
-  if (b === 'spine.003' || b === 'spine.001') return select({ type: 'spineIk', name: b });
-  selectBone(b);
+  if (id) selectIk(id); else selectJointIk(b);
 }
 function selectBody() { setGizmoLabel('translate'); select({ type: 'body' }); }
 const posMode = (sel) => sel?.type === 'ik' || sel?.type === 'spineIk' || ((sel?.type === 'body' || sel?.type === 'weapon') && S.gizmoMode === 'translate');
@@ -431,7 +497,7 @@ function setTouchMode(m) {
   S.touchMode = m;
   const sel = S.sel;
   if (m === 'ik') {
-    if (sel?.type === 'bone') { const id = limbOf(sel.name); if (id) return selectIk(id); if (/^spine[.]00[123]$/.test(sel.name)) return select({ type: 'spineIk', name: sel.name }); if (sel.name === 'spine') return selectBody(); }
+    if (sel?.type === 'bone') return selectJointIk(sel.name);
     else if (sel?.type === 'body' || sel?.type === 'weapon') { setGizmoLabel('translate'); attachGizmo(); }
   } else if (sel?.type === 'ik') return selectBone(S.limbBone[sel.name] || IK_CHAINS[sel.name].end);
   else if (sel?.type === 'spineIk') return selectBone(sel.name);
@@ -441,8 +507,8 @@ function setTouchMode(m) {
 function setGizmoLabel(m) { S.gizmoMode = m; $('#gizmoMode').textContent = m === 'translate' ? '↔ Dịch' : '⟳ Xoay'; }
 function setGizmoMode(m) {
   setGizmoLabel(m);
-  if (m === 'translate' && S.sel?.type === 'bone' && limbOf(S.sel.name)) setTouchMode('ik');
-  else if (m === 'rotate' && S.sel?.type === 'ik') setTouchMode('fk');
+  if (m === 'translate' && S.sel?.type === 'bone') setTouchMode('ik');
+  else if (m === 'rotate' && (S.sel?.type === 'ik' || S.sel?.type === 'spineIk')) setTouchMode('fk');
   else if (S.sel?.type === 'body' || S.sel?.type === 'weapon') attachGizmo();
   syncModeUi();
 }
@@ -485,7 +551,7 @@ function syncGizmo() {
     proxy.position.copy(rig.getBoneWorldPosition(sel.name));
     proxy.quaternion.copy(rig.getBoneWorldQuaternion(sel.name));
   } else if (sel.type === 'spineIk') {
-    proxy.position.copy(rig.getBoneWorldPosition(sel.name));
+    proxy.position.copy(ikPoint(rig, sel.name));
     proxy.quaternion.identity();
   } else if (sel.type === 'body') {
     proxy.position.copy(rig.getBoneWorldPosition('spine'));
@@ -558,7 +624,7 @@ function applyDefaultWeaponLock(applyGripIfEmpty = true) {
   const c = curClip();
   if (!rig || !c) return;
   const wk = c.weapon;
-  if (wk === 'kiem' || wk === 'dao' || wk === 'thuong') {
+  if (ARMED.includes(wk)) {
     if (applyGripIfEmpty && !hasRightFingerPose()) rig.applyHandPreset('R', wk, 1.0);
     if (!S.manualUnlocked[c.name] && !S.weaponLocks.R) {
       const t = rig.computeWeaponWorldTransform(S.weaponState);
@@ -688,7 +754,7 @@ eachTc((tc) => tc.addEventListener('objectChange', () => {
       moveBody([dragStart.root[0] + d.x, dragStart.root[1] + d.y, dragStart.root[2] + d.z]);
     }
   } else if (sel.type === 'spineIk') {
-    dragSpineBoneIK(rig, sel.name, proxy.position.clone(), legAnchors(), S.lockLower);
+    dragJointIK(rig, sel.name, proxy.position.clone(), legAnchors(), S.lockLower);
     applyPins();
   } else if (sel.type === 'weapon') {
     ensureFreeForLocks();
@@ -721,7 +787,7 @@ function buildSliders() {
     const sel = S.sel;
     const v = sl.pos.map((x) => +x.el.value);
     if (sel?.type === 'body') moveBody(v);
-    else if (sel?.type === 'spineIk') { dragSpineBoneIK(rig, sel.name, new V3(v[0], v[1], v[2]), legAnchors(), S.lockLower); applyPins(); }
+    else if (sel?.type === 'spineIk') { dragJointIK(rig, sel.name, new V3(v[0], v[1], v[2]), legAnchors(), S.lockLower); applyPins(); }
     else if (sel?.type === 'ik') { ikHandles[sel.name].position.set(v[0], v[1], v[2]); solveIkHandle(sel.name); }
     else if (sel?.type === 'weapon') { S.weaponState.pos = v; weaponMoved(); }
     else return;
@@ -765,15 +831,19 @@ function refreshSliders() {
       : 'Body / Hông: dời hông (chân tự chùng/thẳng theo IK), xoay thân.';
   }
   else if (sel?.type === 'ik') { pos = ikHandles[sel.name].position.toArray(); range = [-2.5, 2.5]; posOn = true; note = 'Đầu chi IK: dời đích tay/chân (giải IK trực tiếp); thanh xoay = cổ tay / cổ chân.'; }
-  else if (sel?.type === 'spineIk') { pos = rig.getBoneWorldPosition(sel.name).toArray(); range = [-2.5, 2.5]; posOn = true; note = 'Dời cột sống: hông & chân tự chùng / thẳng theo (tắt ở "Chân tự chùng/thẳng theo hông").'; }
+  else if (sel?.type === 'spineIk') {
+    pos = ikPoint(rig, sel.name).toArray(); range = [-2.5, 2.5]; posOn = true;
+    note = /^spine[.]00[123]$/.test(sel.name) ? 'Dời cột sống: hông & chân tự chùng / thẳng theo (tắt ở "Chân tự chùng/thẳng theo hông").'
+      : /^(forearm|shin)/.test(sel.name) ? 'Dời khuỷu / gối: bàn tay / bàn chân đứng yên.' : 'Dời đầu xương: các đốt phía trên tự xoay theo.';
+  }
   else if (sel?.type === 'weapon') { pos = [...S.weaponState.pos]; const r = S.weaponState.attach === 'free' ? 1.5 : 0.5; range = [-r, r]; posOn = true; note = 'Vũ khí: dời / xoay; tay đang khóa sẽ đi theo.'; }
   else if (sel?.type === 'bone') {
-    pos = rig.getBoneWorldPosition(sel.name).toArray(); range = [-2.5, 2.5];
-    note = limbOf(sel.name) ? 'Khớp xoay FK — bấm "Dời IK" để kéo vị trí.' : 'Khớp xoay FK (chỉ xoay).';
+    note = 'Khớp xoay FK — bấm "Dời IK" để kéo vị trí.';
   }
   if (sel?.type === 'weapon') { const ew = eulerOf(S.weaponState.rot); e = [R2D(ew.x), R2D(ew.y), R2D(ew.z)]; }
   else if (sel) { const bn = rotBoneOf(sel); e = rig.getBoneEulerDeg(bn); lim = rig.enforceLimits ? getBoneLimits(bn) : null; }
   $('#objNote').textContent = note;
+  $('#posBox').hidden = !posOn;
   sl.pos.forEach((x, i) => { x.setRange(range[0], range[1]); x.set(pos[i]); x.setDisabled(!posOn, '—'); });
   ['x', 'y', 'z'].forEach((ax, i) => {
     const r = lim ? lim[ax] : [-180, 180];
@@ -782,6 +852,7 @@ function refreshSliders() {
   });
   const w = S.weaponState;
   const eu = eulerOf(w.rot);
+  sl.weapon.slice(0, 3).forEach((x) => x.setRange(...(w.attach === 'free' ? [-2.5, 2.5] : [-0.4, 0.4]))); // 'free' = tọa độ nhân vật, để ±0,4 thì kéo thanh xoay làm vũ khí nhảy chỗ
   [...w.pos, R2D(eu.x), R2D(eu.y), R2D(eu.z)].forEach((v, i) => sl.weapon[i].set(v));
   const c = curClip();
   $$('#wpKind button').forEach((b) => b.classList.toggle('on', b.dataset.k === c?.weapon));
@@ -835,7 +906,7 @@ function buildBodySvg() {
   for (const [b, cx, cy] of dots) add('circle', { cx, cy, r: 6.5, class: 'jdot' }, null, { 'data-joint': b });
   svg.addEventListener('click', (ev) => {
     const d = ev.target.dataset || {};
-    if (d.joint) return S.svgJoint === 'fk' ? selectBone(d.joint) : pickSeg(d.joint);
+    if (d.joint) return S.svgJoint === 'fk' ? selectBone(d.joint) : selectJointIk(d.joint);
     if (d.svgWeapon) return $('#btnSelWeapon').click();
     if (d.seg) pickSeg(d.seg);
   });
@@ -850,7 +921,7 @@ function buildBodySvg() {
 }
 
 // ---------------- timeline ----------------
-const specKeyOf = (c) => (MOVE_FRAME_SPECS[c.name] ? c.name : Object.keys(MOVE_FRAME_SPECS).find((k) => c.moveId && MOVE_FRAME_SPECS[k].moveId === c.moveId) || null);
+const specKeyOf = (c) => Object.keys(ATTACK_SPECS).find((k) => ATTACK_SPECS[k] === MOVE_FRAME_SPECS[c.name] || (c.moveId && ATTACK_SPECS[k].moveId === c.moveId)) || null;
 function refreshTimeline() {
   const c = curClip();
   if (!c) return;
@@ -859,8 +930,9 @@ function refreshTimeline() {
   const lm = c.landmarks || {};
   $('#lmStartup').value = lm.startupEnd ?? ''; $('#lmAS').value = lm.activeStart ?? ''; $('#lmAE').value = lm.activeEnd ?? ''; $('#lmRec').value = lm.recoveryEnd ?? '';
   let sum = '';
-  if (c.landmarks) {
-    sum = `Chuẩn bị: f0–${lm.activeStart - 1} (${lm.activeStart}f) · Ra đòn: f${lm.activeStart}–${lm.activeEnd} (${lm.activeEnd - lm.activeStart + 1}f) · Kết thúc: f${lm.activeEnd + 1}–${max} (${max - lm.activeEnd}f)`;
+  if (c.segments) sum = c.segments.map((s, i) => `Đòn ${i + 1}: f${s.start}–${s.end}, chạm f${s.activeEnd}`).join(' · ');
+  else if (c.landmarks) {
+    sum = `Vào thế: f0–${lm.activeStart - 1} (${lm.activeStart}f) · Đánh: f${lm.activeStart}–${lm.activeEnd} (${lm.activeEnd - lm.activeStart + 1}f, chạm ở f${lm.activeEnd}) · Thu thế: f${lm.activeEnd + 1}–${max} (${max - lm.activeEnd}f)`;
   }
   const spec = MOVE_FRAME_SPECS[specKeyOf(c)];
   if (spec) sum += `${sum ? ' | ' : ''}Quy định tài liệu: ${spec.totalFrames}f @ ${spec.fps}Hz`;
@@ -1133,6 +1205,13 @@ function aimRay(e, pane) {
 function bindPane(pane) {
 const { el: canvas, camera, tc } = pane; // khung nhìn này
 for (const b of $$('[data-view]', canvas)) { b.addEventListener('pointerdown', (e) => e.stopPropagation()); b.onclick = () => setView(pane, b.dataset.view); }
+const lock = $('.camlock', canvas);
+lock.addEventListener('pointerdown', (e) => e.stopPropagation());
+lock.onclick = () => {
+  const on = lock.classList.toggle('on');
+  pane.orbit.enableRotate = !on;
+  lock.textContent = on ? '🔒 Đã khóa hướng' : '🔓 Khóa hướng';
+};
 canvas.addEventListener('pointerdown', (e) => {
   if (!arcHandle.visible || arcDrag || e.target.closest('button')) return;
   const r = canvas.getBoundingClientRect();
@@ -1185,6 +1264,78 @@ canvas.addEventListener('pointerup', (e) => {
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 }
+
+// ---------------- vẽ chi: kéo một nét từ khớp, xương xoay về hướng nét ----------------
+const drawLine = mkArcLine(0x39ff14);
+let draw = null;
+/** Khớp gần điểm chạm: ưu tiên khớp đang chọn; nhiều khớp chồng nhau thì lấy khớp gần camera. */
+function jointNear(e, pane, tol) {
+  const r = pane.el.getBoundingClientRect();
+  const near = EDITABLE_BONES.filter((b) => rig.bones[b.name] && (b.group !== 'finger' && !FINGER_RE.test(b.name) || $('#chkFingers').checked)).map((b) => {
+    const w = rig.getBoneWorldPosition(b.name);
+    const p = w.clone().project(pane.camera);
+    return { bn: b.name, d: Math.hypot(r.left + ((p.x + 1) / 2) * r.width - e.clientX, r.top + ((1 - p.y) / 2) * r.height - e.clientY), z: w.distanceTo(pane.camera.position) };
+  }).filter((x) => x.d <= tol).sort((a, b) => a.d - b.d);
+  const cur = S.sel?.type === 'bone' && near.find((x) => x.bn === S.sel.name);
+  const hit = cur || near.filter((x) => x.d <= near[0].d + 10).sort((a, b) => a.z - b.z)[0];
+  if (!hit) return null;
+  if (hit.d > 14 && pane.tc.object) { // vòng xoay của gizmo đi ngang qua khớp khác: chạm vào vòng thì để gizmo nhận
+    pane.tc.pointerHover({ x: ((e.clientX - r.left) / r.width) * 2 - 1, y: -((e.clientY - r.top) / r.height) * 2 + 1, button: 0 });
+    if (pane.tc.axis && pane.tc.axis !== 'XYZE') return null;
+  }
+  return hit.bn;
+}
+function setDraw(on) {
+  S.draw = on;
+  $('#btnDraw').classList.toggle('on', on);
+  if (on) { if (S.touchMode === 'ik') setTouchMode('fk'); toast('Vẽ chi: đặt bút lên khớp, kéo theo hướng xương. Kéo từ vai / háng dài gấp rưỡi bắp = cả tay / chân.'); }
+}
+function bindDraw(pane) {
+  const { el, camera: cam } = pane;
+  el.addEventListener('pointerdown', (e) => {
+    if (!S.draw || S.mode !== 'edit' || draw || e.button !== 0 || e.target.closest('button')) return;
+    const bn = jointNear(e, pane, e.pointerType === 'mouse' ? 24 : 36);
+    if (!bn) return;
+    e.stopImmediatePropagation();
+    if (lowerLocked({ type: 'bone', name: bn })) return;
+    if (S.playing) togglePlay();
+    if (S.dirty) commitEdit();
+    el.setPointerCapture(e.pointerId);
+    const J = rig.getBoneWorldPosition(bn);
+    const view = J.clone().sub(cam.position).normalize();
+    draw = { id: e.pointerId, bn, J, view, x: e.clientX, y: e.clientY, moved: false, off: 0, pose: rig.extractPose(S.weaponState),
+      plane: new THREE.Plane().setFromNormalAndCoplanarPoint(cam.getWorldDirection(new V3()), J) };
+  }, true);
+  el.addEventListener('pointermove', (e) => {
+    if (draw?.id !== e.pointerId) return;
+    e.stopImmediatePropagation();
+    if (!draw.moved && Math.hypot(e.clientX - draw.x, e.clientY - draw.y) < 8) return;
+    draw.moved = true;
+    aimRay(e, pane);
+    const hit = raycaster.ray.intersectPlane(draw.plane, new V3());
+    if (!hit) return;
+    rig.applyPose(draw.pose); // luôn tính lại từ dáng lúc đặt bút
+    S.weaponState = structuredClone(draw.pose.weapon);
+    draw.off = drawBone(rig, draw.bn, hit.clone().sub(draw.J), draw.view);
+    if (draw.bn === 'spine') applyPins();
+    placeWeapon(S.weaponState, curClip().weapon);
+    followHandLock({ name: draw.bn });
+    setPoints(drawLine, [draw.J, hit]); drawLine.visible = true;
+    edited();
+  }, true);
+  for (const ev of ['pointerup', 'pointercancel']) el.addEventListener(ev, (e) => {
+    if (draw?.id !== e.pointerId) return;
+    e.stopImmediatePropagation();
+    const { bn, off } = draw;
+    draw = null; drawLine.visible = false;
+    S.lastDragEnd = performance.now();
+    if (ev === 'pointercancel') { S.dirty = false; applyFrame(); return; }
+    if (S.dirty) commitEdit();
+    selectBone(bn);
+    if (off > 10) toast(`Khớp chạm giới hạn giải phẫu, còn lệch nét vẽ ${off.toFixed(0)}°`);
+  }, true);
+}
+panes.forEach(bindDraw);
 panes.forEach(bindPane);
 
 // ---------------- vòng xoay quanh trục xương (như vòng FK của rig Rain, Blender Studio) ----------------
@@ -1214,7 +1365,46 @@ function buildRings() {
     rings.add(ring);
   }
 }
+// Vòng vuông góc thân vũ khí: kéo = lật vũ khí (ngửa / úp), cẳng tay + bắp tay xoay theo
+const weaponRing = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.005, 6, 48).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true, opacity: 0.95 }));
+weaponRing.renderOrder = 1000; weaponRing.visible = false; scene.add(weaponRing);
+const weaponRingHit = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.025, 6, 32).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ visible: false }));
+weaponRingHit.userData.bone = '@weapon';
+weaponRing.add(weaponRingHit);
+function updateWeaponRing() {
+  const w = weapons[curClip()?.weapon];
+  weaponRing.visible = !!(w && rig && S.mode === 'edit' && !S.playing && (S.rings || S.sel?.type === 'weapon'));
+  if (!weaponRing.visible) return;
+  weaponRing.quaternion.copy(w.quaternion);
+  weaponRing.position.set(0, 0.32, 0).applyQuaternion(w.quaternion).add(w.position);
+}
+/** Lật vũ khí thêm d (rad) kể từ lúc bắt đầu kéo; quá tầm tay thì dừng ở góc cuối còn với tới. */
+function rollWeapon(d) {
+  const side = S.weaponLocks.R ? 'R' : S.weaponLocks.L ? 'L' : null;
+  const g = ringDrag;
+  const kind = curClip().weapon;
+  if (!side) { // tay không khóa vào vũ khí: chỉ xoay vũ khí
+    const t = rig.computeWeaponWorldTransform(S.weaponState);
+    setWeaponFromWorld(t.position, t.quaternion.multiply(new Q().setFromAxisAngle(new V3(0, 1, 0), d)));
+  } else {
+    if (!g.start) { const t = rig.computeWeaponWorldTransform(S.weaponState); g.start = { pose: rig.extractPose(S.weaponState), W: t, angle: 0, deg: 0 }; }
+    const { pose, W } = g.start;
+    const tryAngle = (a) => { rig.applyPose(pose); return rollWeaponWithArm(rig, side, W, S.weaponLocks[side], a, g.start.deg); };
+    const want = g.start.angle + d;
+    const r = tryAngle(want);
+    if (r.ok) { g.start.angle = want; g.start.deg = r.deg; g.blocked = false; } else {
+      tryAngle(g.start.angle);
+      if (!g.blocked) toast('Hết tầm lật của tay ở dáng này');
+      g.blocked = true;
+    }
+    S.weaponState = structuredClone(pose.weapon);
+    followHandLock({ name: `hand.${side}` });
+  }
+  placeWeapon(S.weaponState, kind);
+  edited(); syncGizmo(); refreshSliders();
+}
 function updateRings() {
+  updateWeaponRing();
   rings.visible = !!(S.rings && rig && S.mode === 'edit');
   if (!rings.visible) return;
   if (ringsRig !== rig) buildRings();
@@ -1239,16 +1429,17 @@ function bindRings(pane) {
   const { el: canvas, camera } = pane;
   const ang = (e) => Math.atan2(-(e.clientY - ringDrag.cy), e.clientX - ringDrag.cx);
   canvas.addEventListener('pointerdown', (e) => {
-    if (!rings.visible || ringDrag || arcDrag || e.target.closest('button')) return;
+    if ((!rings.visible && !weaponRing.visible) || ringDrag || arcDrag || e.target.closest('button')) return;
     aimRay(e, pane);
-    const bn = raycaster.intersectObjects(ringHits, false)[0]?.object.userData.bone;
+    const bn = raycaster.intersectObjects([...(rings.visible ? ringHits : []), ...(weaponRing.visible ? [weaponRingHit] : [])], false)[0]?.object.userData.bone;
     if (!bn) return;
     e.stopImmediatePropagation();
-    if (lowerLocked({ type: 'bone', name: bn })) return;
+    const wp = bn === '@weapon';
+    if (!wp && lowerLocked({ type: 'bone', name: bn })) return;
     if (S.playing) togglePlay();
     canvas.setPointerCapture(e.pointerId);
-    selectBone(bn);
-    const ring = rings.children.find((x) => x.userData.bone === bn);
+    if (wp) select({ type: 'weapon' }); else selectBone(bn);
+    const ring = wp ? weaponRing : rings.children.find((x) => x.userData.bone === bn);
     const r = canvas.getBoundingClientRect(); const c = ring.position.clone().project(camera);
     const axis = new V3(0, 1, 0).applyQuaternion(ring.quaternion);
     const dot = axis.dot(ring.position.clone().sub(camera.position).normalize());
@@ -1262,7 +1453,7 @@ function bindRings(pane) {
     let d;
     if (ringDrag.edge) { d = (e.clientX - ringDrag.x) * 0.012; ringDrag.x = e.clientX; }
     else { const a = ang(e); d = Math.atan2(Math.sin(a - ringDrag.a), Math.cos(a - ringDrag.a)) * ringDrag.sgn; ringDrag.a = a; }
-    if (d) twistBone(ringDrag.bn, d);
+    if (d) { if (ringDrag.bn === '@weapon') rollWeapon(d); else twistBone(ringDrag.bn, d); }
   }, true);
   for (const ev of ['pointerup', 'pointercancel']) canvas.addEventListener(ev, (e) => {
     if (ringDrag?.id !== e.pointerId) return;
@@ -1284,7 +1475,7 @@ function setupModel(gltf, name = 'anime_hero.glb') {
   weightTool.setOn(false);
   if (S.model) scene.remove(S.model);
   if (overlay) { scene.remove(overlay.lines); scene.remove(overlay.segGroup); }
-  onion?.ghosts.forEach((g) => scene.remove(g.root));
+  onion?.dispose(scene);
   eachTc((tc) => tc.detach());
   const model = gltf.scene;
   model.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
@@ -1294,7 +1485,7 @@ function setupModel(gltf, name = 'anime_hero.glb') {
   rig = new NguoiRigController(model, S.meta);
   rig.enforceLimits = $('#chkLimits').checked;
   onion = new OnionSkinManager(scene, model, S.meta);
-  onion.setEnabled($('#onionOn').checked);
+  onion.setEnabled(S.onion !== 'off');
   overlay = new SkeletonOverlay(rig, scene);
   syncBones();
   overlay.setShowFingers($('#chkFingers').checked);
@@ -1382,7 +1573,9 @@ async function init() {
   };
   try { S.videos = (await fetchJson('/api/videos')).videos; } catch { S.videos = []; }
   fillSelect($('#vgSel'), S.videos.length ? S.videos.map((v) => [v.name, v.name]) : [['', '(không có video)']]);
-  S.clipName = S.userDoc.clips[0]?.name || S.baseDoc.clips[0]?.name;
+  addAttackTemplates();
+  setOnion(S.onion);
+  S.clipName = findClip('f_kiem_1')?.name || S.userDoc.clips[0]?.name || S.baseDoc.clips[0]?.name;
   selectClip(S.clipName);
   pushHistory();
   const narrow = matchMedia('(max-width: 899px)').matches;
@@ -1441,7 +1634,7 @@ function buildVgSliders() {
 }
 
 // ---------------- chơi thử ----------------
-const PHASE_TXT = { startup: 'LẤY ĐÀ', active: 'RA ĐÒN ACTIVE', recovery: 'THU ĐÒN' };
+const PHASE_TXT = { startup: 'VÀO THẾ', active: 'ĐÁNH', recovery: 'THU THẾ' };
 const STATE_TXT = { idle: 'ĐỨNG YÊN', run: 'CHẠY', jump: 'NHẢY', guard: 'ĐỠ', dodge: 'NÉ', attack: 'ĐÒN', skill: 'KỸ NĂNG' };
 let lastHud = '';
 function updateHud(h) {
@@ -1461,7 +1654,7 @@ function enterPlay() {
   $('#btnTopOpen')?.classList.remove('on'); $('#btnTopVideo')?.classList.remove('on');
   S.playing = false; syncPlayBtn();
   S.mode = 'play';
-  rings.visible = false;
+  rings.visible = weaponRing.visible = false;
   document.activeElement?.blur?.();
   document.body.classList.replace('mode-edit', 'mode-play');
   eachTc((tc) => tc.detach());
@@ -1472,7 +1665,8 @@ function enterPlay() {
   onion?.setEnabled(false);
   vid.style.display = 'none';
   pt.reset();
-  pt.setWeapon(curClip()?.weapon && curClip().weapon !== 'none' ? curClip().weapon : 'kiem');
+  pt.setWeapon('kiem');
+  pt.setWeapon(comboOf(S.clipName) || curClip().weapon); // vũ khí không có combo thì bỏ qua
   unbindKeys = pt.bindKeyboard(window);
   trail.enabled = $('#pt60').checked;
   S.camX = 0;
@@ -1492,7 +1686,7 @@ function leavePlay() {
   camera.position.copy(S.savedCam.p); orbit.target.copy(S.savedCam.t);
   for (const p of panes) p.orbit.enabled = true;
   syncBones();
-  onion?.setEnabled($('#onionOn').checked);
+  onion?.setEnabled(S.onion !== 'off');
   applyFrame();
   attachGizmo();
   updateArcPreview();
@@ -1672,7 +1866,7 @@ function updateFloor(force = false) {
 }
 function buildArcUi() {
   fillSelect($('#arcMode'), ARC_OPTIONS.map((o) => [o.id, o.label]));
-  fillSelect($('#specSel'), Object.entries(MOVE_FRAME_SPECS).map(([k, v]) => [k, `${v.label} — ${v.totalFrames}f`]));
+  fillSelect($('#specSel'), Object.entries(ATTACK_SPECS).map(([k, v]) => [k, `${v.label} — ${v.totalFrames}f`]));
   sl.arc = mkSlider($('#arcSliders'), 'Cong (m)', 0, 1.2, 0.01, updateArcPreview, null, 2);
   sl.arc.set(0.35);
 }
@@ -1728,7 +1922,11 @@ function bindUi() {
   $('#btnPlayAB').onclick = () => togglePlay(true);
   $('#btnPrevF').onclick = () => gotoFrame(S.frame - 1);
   $('#btnNextF').onclick = () => gotoFrame(S.frame + 1);
-  $('#btnOnion').onclick = () => $('#onionOn').click();
+  $('#btnOnion').onclick = () => setOnion({ off: 'near', near: 'key', key: 'off' }[S.onion]);
+  $('#onionMode').onchange = (e) => setOnion(e.target.value);
+  $('#btnPasteIdle').onclick = pasteIdle;
+  $('#btnCombo').onclick = rebuildCombo;
+  $('#btnDraw').onclick = () => setDraw(!S.draw);
   $('#btnPace').onclick = () => {
     document.body.classList.remove('panel-closed'); setTimeout(resize, 0);
     $('#ptabs [data-tab="tween"]').click();
@@ -1760,7 +1958,7 @@ function bindUi() {
     if (!n) return;
     const c = createEmptyClip(uniqueName(n.trim()), curClip()?.weapon || 'kiem', 30);
     c.fps = S.userDoc.fps;
-    const p = idle(); // eo + chân đang khóa nên clip mới phải có sẵn thế đứng, không để chân T-pose
+    const p = idlePose(c.weapon); // eo + chân đang khóa nên clip mới phải có sẵn thế đứng, không để chân T-pose
     if (p) { c.keyframes = []; upsertKeyframe(c, p, 0); }
     S.userDoc.clips.push(c);
     selectClip(c.name); pushHistory();
@@ -1943,25 +2141,15 @@ function bindUi() {
     if (!S.sel || S.sel.type === 'weapon') return toast('Chọn một khớp trước', true);
     rig.setBoneDeltaQuat(rotBoneOf(S.sel), new Q()); commitEdit(); syncGizmo(); refreshSliders();
   };
-  const idle = () => {
-    const c = S.baseDoc.clips.find((x) => x.name === 'Idle_Loop') || S.userDoc.clips.find((x) => x.name === 'Idle_Loop');
-    return c ? sampleClipPose(c, 0) : null;
-  };
   $('#btnIdleBone').onclick = () => {
-    const p = idle();
+    const p = findClip('Idle_Loop') && sampleClipPose(findClip('Idle_Loop'), 0);
     if (!p) return toast('Không có clip Idle_Loop', true);
     if (!S.sel || S.sel.type === 'weapon') return toast('Chọn một khớp trước', true);
     const bn = rotBoneOf(S.sel);
     if (p.bones[bn] || !FINGER_RE.test(bn)) rig.setIdlePose(p, bn); else rig.applyHandPreset(bn.endsWith('.L') ? 'L' : 'R', 'relaxed', 1);
     commitEdit(); syncGizmo(); refreshSliders();
   };
-  $('#btnIdleAll').onclick = () => {
-    const p = idle();
-    if (!p) return toast('Không có clip Idle_Loop', true);
-    rig.setIdlePose(p);
-    if (!Object.keys(p.bones).some((n) => FINGER_RE.test(n))) rig.applyHandPreset('both', 'relaxed', 1); // Idle cũ 40 xương không có ngón
-    applyPins(); commitEdit(); syncGizmo(); refreshSliders(); toast('Đã đưa cả người về Idle');
-  };
+  $('#btnIdleAll').onclick = pasteIdle;
   $('#btnTPose').onclick = () => { rig.resetToRestPose(); S.weaponState = defaultWeapon(); placeWeapon(S.weaponState, curClip().weapon); commitEdit(); syncGizmo(); refreshSliders(); };
   const copyPose = () => { S.clipboard = rig.extractPose(S.weaponState); toast('Đã copy pose'); };
   const pastePose = () => {
@@ -2008,7 +2196,7 @@ function bindUi() {
     const k = b.dataset.k;
     ownClip().weapon = k;
     delete S.manualUnlocked[S.clipName];
-    if (k === 'kiem' || k === 'dao' || k === 'thuong') {
+    if (ARMED.includes(k)) {
       S.weaponLocks.R = null;
       applyDefaultWeaponLock(true);
     } else {
@@ -2097,7 +2285,6 @@ function bindUi() {
   vid.addEventListener('loadedmetadata', () => { $('#vgStart').value = 0; $('#vgEnd').value = Math.round(vid.duration * (vgNum('#vgFps', 24) || 24)); applyFrame(); });
   $('#vgOffset').onchange = (e) => { ownClip().videoFrameOffset = Math.round(+e.target.value) || 0; pushHistory(); applyFrame(); };
   vid.addEventListener('loadeddata', () => applyFrame());
-  $('#onionOn').onchange = (e) => { onion.setEnabled(e.target.checked); $('#btnOnion').classList.toggle('on', e.target.checked); applyFrame(); };
 
   // chơi thử
   $$('#wpBtns button').forEach((b) => b.addEventListener('click', () => pt.setWeapon(b.dataset.w)));
