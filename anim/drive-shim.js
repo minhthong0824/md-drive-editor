@@ -1,5 +1,5 @@
-// Bản web của Anim Studio: app.js vẫn gọi /api/... và assets/... như khi chạy serve.py trên laptop, lớp này trả lời từ Drive.
-// Đọc: gói dự án (pack.js). Lưu: thư mục CLIP_DIR do chính trang tạo trên Drive (quyền drive.file đủ dùng); laptop lấy về bằng tools/site/lay_clip.py.
+// Bản web của app hoạt ảnh 2D: app.js vẫn gọi /api/... và nhan-vat/... như khi chạy serve.py trên laptop, lớp này trả lời từ Drive.
+// Đọc: gói dự án (pack.js). Lưu: thư mục CLIP_DIR do chính trang tạo trên Drive (quyền drive.file đủ dùng); laptop lấy về bằng tools/anim2d/lay_clip.py.
 const CLIP_DIR = 'Game Offline - clip';
 const setStatus = (t) => { $('drvMsg').textContent = t; };
 const up = 'https://www.googleapis.com/upload/drive/v3/files';
@@ -39,7 +39,7 @@ async function writeClip(name, body) {
 async function clipList() {
   const m = new Map(D.anim.clips.map((c) => [c.name, { name: c.name, size: D.files[c.f][1], mtime: c.mtime }]));
   for (const f of await driveClips()) if (!(m.get(f.name)?.mtime >= ms(f))) m.set(f.name, { name: f.name, size: +f.size, mtime: ms(f) });
-  return [...m.values()].filter((c) => !c.name.startsWith('weights_')).sort((a, b) => a.name.localeCompare(b.name));   // weights_*.json của tab Weight lưu cùng thư mục
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 const netFetch = window.fetch.bind(window), here = new URL('.', location.href).pathname;
@@ -48,10 +48,9 @@ window.fetch = async (req, opt = {}) => {
   if (u.origin !== location.origin) return netFetch(req, opt);
   try {
     if (p === '/api/clips') return json({ clips: await clipList() });
-    if (p === '/api/models') return json({ models: D.anim.models.map((f) => ({ name: f.split('/').pop(), url: 'assets/' + f.split('/').pop() })) });
-    if (p === '/api/videos') return json({ videos: [] });   // shortcut: video mẫu không gói lên Drive, muốn xem thì thêm tệp từ máy bằng nút Video
+    if (p === '/api/models') return json({ models: D.anim.models.map((f) => ({ name: f.split('/').pop(), url: 'nhan-vat/' + f.split('/').pop() })) });
     if (p.startsWith('/api/clips/')) { const n = p.slice(11); return await (opt.method === 'POST' ? (last = last.catch(() => {}).then(() => writeClip(n, opt.body))) : readClip(n)); }
-    if (p.startsWith(here + 'assets/')) return new Response(await file('tools/anim_studio/' + p.slice(here.length)));
+    if (p.startsWith(here + 'nhan-vat/')) return new Response(await file(D.anim.models.find((f) => f.endsWith('/' + p.slice(here.length + 9)))));
   } catch (e) { if (!LS.get('rt', '')) $('signin').hidden = false; return json({ ok: false, error: e.message }, 502); }
   return netFetch(req, opt);
 };
