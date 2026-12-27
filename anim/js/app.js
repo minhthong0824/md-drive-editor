@@ -207,6 +207,6 @@ async function moNhanVat(url) { nv = await (await fetch(url)).json(); if (!nv.xu
     const m = (await (await fetch('/api/models')).json()).models; $('nvSel').replaceChildren(...m.map((x) => new Option(x.name.replace('.nhanvat.json', ''), x.url))); await moNhanVat(m[0].url); $('nvSel').onchange = async () => { await moNhanVat($('nvSel').value); capNhat(); };
     $('nhip').append(...Object.entries(R.NHIP).map(([k, v]) => new Option(v, k)));
     const ds = await dsClip(); if (!ds.length) { clip = clipMoi('dung'); $('clipSel').add(new Option('dung', 'dung')); return capNhat(); }
-    const dau = ds.includes(localStorage.a2clip) ? localStorage.a2clip : ds.includes('chem') ? 'chem' : ds[0]; $('clipSel').value = dau; await mo(dau);
+    const dau = ds.includes(localStorage.a2clip) ? localStorage.a2clip : ds.includes('kiem_1') ? 'kiem_1' : ds[0]; $('clipSel').value = dau; await mo(dau);
   } catch (e) { noi('Không mở được: ' + e.message, true); console.error(e); }
 })();
