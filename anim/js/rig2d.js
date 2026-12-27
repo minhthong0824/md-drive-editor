@@ -18,7 +18,7 @@ const kep = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /** nv = tệp *.nhanvat.json → bộ xương đã xếp cha trước con, thêm xương vũ khí ở nắm tay gần. */
 export function taoRig(nv) {
-  const cao = nv.dat - nv.dinh, met = cao / CAO_M, X = { ...nv.xuong, [VK]: { cha: 'F_Hand_R', goc: nv.nam, ngon: [nv.nam[0] + 0.45 * met, nv.nam[1]] } };
+  const cao = nv.dat - nv.dinh, met = cao / CAO_M, X = { ...nv.xuong, [VK]: { cha: nv.xuong.F_Hand_R ? 'F_Hand_R' : 'F_Arm_Lower_R', goc: nv.nam, ngon: [nv.nam[0] + 0.45 * met, nv.nam[1]] } };
   const ds = [], them = (t) => { if (ds.includes(t)) return; if (X[t].cha) them(X[t].cha); ds.push(t); };
   Object.keys(X).forEach(them);
   const x = {};
@@ -45,20 +45,21 @@ export function fk(rig, p) {
   }
   return W;
 }
+/** [trên, dưới, bàn]; nhân vật không có bàn tay / bàn chân riêng thì rig.x[bàn] trống, ngọn cẳng là chỗ nắm và chỗ chạm đất. */
 export const chi = (f, k) => { const s = f === 'F' ? 'R' : 'L'; return k === 'Arm' ? [`${f}_Arm_Upper_${s}`, `${f}_Arm_Lower_${s}`, `${f}_Hand_${s}`] : [`${f}_Leg_Upper_${s}`, `${f}_Leg_Lower_${s}`, `${f}_Foot_${s}`]; };
 /** Xương thuộc chi nào: [trước/xa, Arm/Leg, 0 trên | 1 dưới | 2 bàn] hoặc null. */
 export const thuocChi = (t) => { const m = /^([FB])_(Arm_Upper|Arm_Lower|Hand|Leg_Upper|Leg_Lower|Foot)_/.exec(t); return m && [m[1], /Arm|Hand/.test(m[2]) ? 'Arm' : 'Leg', /Upper/.test(m[2]) ? 0 : /Lower/.test(m[2]) ? 1 : 2]; };
 
 /** Giải khuỷu / gối cho ngọn cẳng tới (tx, ty), giữ độ dài đang co. Khuỷu chỉ gập ra trước, gối chỉ gập ra sau (gh = false: giữ chiều đang gập). */
 export function ik(rig, p, f, k, tx, ty, { gh = true, giuBan = k === 'Leg' } = {}) {
-  const [U, L, B] = chi(f, k), W = fk(rig, p), cha = W[rig.x[U].cha].g, a = rig.x[U].dai * W[U].l, b = rig.x[L].dai * W[L].l, ban = W[B].g;
+  const [U, L, B] = chi(f, k), W = fk(rig, p), cha = W[rig.x[U].cha].g, a = rig.x[U].dai * W[U].l, b = rig.x[L].dai * W[L].l, ban = W[B]?.g;
   let dx = tx - W[U].x, dy = ty - W[U].y; const D0 = Math.hypot(dx, dy) || 1e-6, D = kep(D0, Math.abs(a - b) + 1e-3, a + b - 1e-3);
   dx *= D / D0; dy *= D / D0;
   const gap = chuan((W[L].g + rig.x[L].g0) - (W[U].g + rig.x[U].g0)), chieu = gh ? (k === 'Arm' ? 1 : -1) : gap >= 0 ? 1 : -1;
   const gu = goc(dx, dy) - chieu * Math.acos(kep((a * a + D * D - b * b) / (2 * a * D), -1, 1)) / D2R;
   const ex = a * Math.cos(gu * D2R), ey = -a * Math.sin(gu * D2R), gl = goc(dx - ex, dy - ey);
   p.r[U] = chuan(gu - rig.x[U].g0 - cha); const wu = cha + p.r[U]; p.r[L] = chuan(gl - rig.x[L].g0 - wu);
-  if (giuBan) p.r[B] = chuan(ban - wu - p.r[L]);
+  if (giuBan && rig.x[B]) p.r[B] = chuan(ban - wu - p.r[L]);
 }
 /** Kẹp khớp trong tầm người thật: khuỷu 0..155, gối −155..0 (tính từ thẳng hàng). */
 export function gioiHan(rig, p, t) {
@@ -74,22 +75,23 @@ export function chiVe(rig, p, t, tx, ty, co = false) {
 }
 /** Dời / nghiêng thân mà hai cổ chân đứng yên: đổi = hàm sửa p. */
 export function giuChan(rig, p, doi) {
-  const W = fk(rig, p), giu = ['F', 'B'].map((f) => { const L = W[chi(f, 'Leg')[1]], B = chi(f, 'Leg')[2]; return [f, L.tx, L.ty, B, W[B].g]; });
+  const W = fk(rig, p), giu = ['F', 'B'].map((f) => { const L = W[chi(f, 'Leg')[1]], B = chi(f, 'Leg')[2]; return [f, L.tx, L.ty, B, W[B]?.g]; });
   doi(p);
-  for (const [f, x, y, B, g] of giu) { ik(rig, p, f, 'Leg', x, y); const w = fk(rig, p); p.r[B] = chuan(g - w[rig.x[B].cha].g); }
+  for (const [f, x, y, B, g] of giu) { ik(rig, p, f, 'Leg', x, y); if (!rig.x[B]) continue; const w = fk(rig, p); p.r[B] = chuan(g - w[rig.x[B].cha].g); }
 }
 /** Tay xa nắm cán: bàn tay tới điểm nắm thứ hai như trong game. */
 export function namHaiTay(rig, p, vk) {
   const v = VU_KHI[vk]; if (!v?.nam2) return p;
   const [, L, B] = chi('B', 'Arm');
-  const W = fk(rig, p), k = W[VK], [ox, oy] = xoay(rig.x[VK].u[0] * v.nam2 * rig.met * k.l, rig.x[VK].u[1] * v.nam2 * rig.met * k.l, k.g);
-  ik(rig, p, 'B', 'Arm', k.x + ox - (W[B].tx - W[L].tx), k.y + oy - (W[B].ty - W[L].ty), { giuBan: true });
+  const W = fk(rig, p), k = W[VK], ban = W[B] || W[L], [ox, oy] = xoay(rig.x[VK].u[0] * v.nam2 * rig.met * k.l, rig.x[VK].u[1] * v.nam2 * rig.met * k.l, k.g);
+  ik(rig, p, 'B', 'Arm', k.x + ox - (ban.tx - W[L].tx), k.y + oy - (ban.ty - W[L].ty), { giuBan: true });
   return p;
 }
 /** Điểm thấp nhất của hai bàn chân (đế giày) — để đặt chạm sàn. */
 export function thapNhat(rig, p, manh) {
   const W = fk(rig, p); let m = -1e9;
   for (const f of ['F', 'B']) {
+    if (!rig.x[chi(f, 'Leg')[2]]) { m = Math.max(m, W[chi(f, 'Leg')[1]].ty); continue; }
     const t = chi(f, 'Leg')[2], b = rig.x[t], r = manh[t], w = W[t];
     for (const [x, y] of [[r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) m = Math.max(m, w.y + xoay(x - b.goc[0], y - b.goc[1], w.g)[1]);
   }
